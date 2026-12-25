@@ -134,6 +134,31 @@ internal static class SelfTest
     {
         using var processor = new MicrophoneProcessor();
         var frame = new short[Voice.Samples];
+        var dry = Enumerable.Range(0, Voice.Samples).Select(i => (short)(490 * Math.Sin(.1 * i))).ToArray();
+        dry.CopyTo(frame, 0);
+        processor.Process(frame, false, false);
+        Check(frame.SequenceEqual(dry));
+        for (int i = 0; i < 20; i++)
+        {
+            dry.CopyTo(frame, 0);
+            processor.Process(frame, false, true);
+        }
+        Check(frame.Max() > dry.Max() * 2);
+        processor.Reset();
+        var tone = new Sound.TestTone();
+        var bytes = new byte[Voice.Samples * 2];
+        tone.Read(bytes, 0, bytes.Length);
+        Check(bytes.Any(b => b != 0));
+        for (int i = 0; i < 45; i++) tone.Read(bytes, 0, bytes.Length);
+        Check(bytes.All(b => b == 0));
+        Check(new Preferences().KeyName == "Ё");
+        Array.Clear(frame, 0, frame.Length);
+        var silence = new Silence();
+        for (int i = 0; i < 25; i++) Check(silence.Keep(frame));
+        Check(!silence.Keep(frame));
+        frame[15] = -9;
+        Check(silence.Keep(frame));
+        for (int i = 0; i < 250; i++) Check(silence.Keep(dry));
         var random = new Random(347);
         double before = 0, after = 0;
         for (int i = 0; i < 70; i++)

@@ -35,6 +35,8 @@ internal sealed class Punch : IDisposable
     }
 
     public void SetReply(IPEndPoint address) => reply = address;
+    internal Socket SharedSocket => socket;
+    internal void Refresh() => stun?.Send(socket);
 
     public UdpLink Connect(Offer offer, bool host, CancellationToken token)
     {

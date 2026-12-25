@@ -23,9 +23,11 @@ internal sealed class Relay : DatagramTransport, IDisposable
 
     private Relay() { }
 
-    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false)
+    internal static string GroupOrigin = Environment.GetEnvironmentVariable("ZVONILKA_GROUPS") ??
+        "wss://zvonilka-groups.moseenkowam.workers.dev";
+    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false, bool group = false)
     {
-        if (!Uri.TryCreate(Origin, UriKind.Absolute, out var origin) ||
+        if (!Uri.TryCreate(group ? GroupOrigin : Origin, UriKind.Absolute, out var origin) ||
             !(origin.Scheme == "wss" || (origin.Scheme == "ws" && origin.IsLoopback)) ||
             origin.UserInfo.Length > 0 || origin.PathAndQuery != "/" || origin.Fragment.Length > 0)
             return null;
@@ -88,7 +90,28 @@ internal sealed class Relay : DatagramTransport, IDisposable
             WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
     }
 
-    public async Task<IVoiceLink> Listen(Offer offer, Punch? punch, CancellationToken token)
+    internal async Task WaitPair(bool host, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (!host) limit.CancelAfter(6500);
+        while (true)
+        {
+            var message = ReadMessage(limit.Token);
+            if (host && await Task.WhenAny(message, Task.Delay(20000, limit.Token)) != message)
+            {
+                await Signal("ping", limit.Token);
+                limit.CancelAfter(7000);
+            }
+            var signal = await message;
+            if (signal.Kind != WebSocketMessageType.Text) throw new InvalidDataException();
+            string text = Encoding.ASCII.GetString(readBuffer, 0, signal.Size);
+            if (text == "ready") return;
+            if (text != "pong" || !host) throw new IOException();
+            limit.CancelAfter(Timeout.Infinite);
+        }
+    }
+
+    public async Task<IVoiceLink> Listen(Offer offer, Punch? punch, CancellationToken token, Action<System.Net.IPEndPoint>? probe = null)
     {
         using var abort = token.Register(Close);
         while (true)
@@ -99,6 +122,7 @@ internal sealed class Relay : DatagramTransport, IDisposable
             if (text == offer.RelayRequest) return await Secure(offer, true, token).ConfigureAwait(false);
             var ep = offer.ReadReply(text);
             punch?.SetReply(ep);
+            probe?.Invoke(ep);
         }
     }
 

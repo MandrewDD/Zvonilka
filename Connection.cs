@@ -114,7 +114,7 @@ internal sealed class Room : IDisposable
         certificate = new X509Certificate2(temp.Export(X509ContentType.Pfx));
         bool dual = bind == null && Socket.OSSupportsIPv6;
         listener = new TcpListener(bind ?? (dual ? IPAddress.IPv6Any : IPAddress.Any), port)
-            { ExclusiveAddressUse = true };
+        { ExclusiveAddressUse = true };
         if (dual) listener.Server.DualMode = true;
         try { listener.Start(8); }
         catch { certificate.Dispose(); throw; }
@@ -122,6 +122,37 @@ internal sealed class Room : IDisposable
 
     public Invitation Invite(IPAddress address) =>
         new Invitation(address, Invitation.Fingerprint(certificate.RawData), ticket);
+
+    // Guests know the shared room secret. Only the creator has this signing key.
+    internal byte[] Prove(byte[] challenge)
+    {
+        using var key = certificate.GetECDsaPrivateKey();
+        return certificate.RawData.Concat(key.SignData(challenge, HashAlgorithmName.SHA256)).ToArray();
+    }
+
+    internal async Task Serve(Action<IVoiceLink> accept, CancellationToken token)
+    {
+        using var stop = token.Register(listener.Stop);
+        var slots = new SemaphoreSlim(12);
+        while (!token.IsCancellationRequested)
+        {
+            var client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+            if (!slots.Wait(0)) { client.Close(); continue; }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    Connection link;
+                    using (token.Register(client.Close))
+                    using (var timer = new Timer(_ => client.Close(), null, 5500, Timeout.Infinite))
+                        link = Connection.Accept(client, certificate, ticket);
+                    accept(link);
+                }
+                catch (Exception) { client.Close(); }
+                finally { slots.Release(); }
+            });
+        }
+    }
 
     public Connection WaitForGuest(CancellationToken token)
     {

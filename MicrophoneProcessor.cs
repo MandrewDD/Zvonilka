@@ -41,13 +41,18 @@ internal sealed class MicrophoneProcessor : IDisposable
         gain = 1;
     }
 
-    public void Process(short[] frame)
+    public void Process(short[] frame) => Process(frame, true, true);
+
+    public void Process(short[] frame, bool filter, bool amplify)
     {
+        if (!filter && !amplify) return;
         for (int offset = 0; offset < Voice.Samples; offset += Block)
         {
             for (int i = 0; i < Block; i++) buffer[i] = frame[offset + i];
-            float speech = rnnoise_process_frame(state, buffer, buffer);
-            Normalize(frame, offset, speech);
+            float speech = filter ? rnnoise_process_frame(state, buffer, buffer) : 1;
+            if (amplify) Normalize(frame, offset, speech);
+            else for (int i = 0; i < Block; i++)
+                frame[offset + i] = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, buffer[i]));
         }
     }
 

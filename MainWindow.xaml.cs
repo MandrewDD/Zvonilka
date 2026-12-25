@@ -1,15 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Windows.Interop;
-using System.Net;
+using System.Linq;
 using System.Net.Sockets;
-using System.Security.Authentication;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -17,15 +18,19 @@ namespace Zvonilka;
 
 public partial class MainWindow : Window
 {
-    private readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-    private readonly Stopwatch watch = new Stopwatch();
+    private readonly Preferences options = Preferences.Load();
+    private readonly Sound sound;
+    private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(90) };
+    private readonly Stopwatch clock = new();
     private CancellationTokenSource? session;
-    private Offer? offer;
-    private Punch? punch;
-    private string? reply;
-    private TimeSpan? replyAccepted;
-    private AudioCall? call;
-    private bool muted, deafened, closing, installing;
+    private Conference? call;
+    private bool closing, installing, settings, capturing, selecting, leaving, copied;
+    private int test;
+    private DateTime testEnd, noticeUntil;
+    private string notice = "";
+    private Participant[]? shown;
+    private readonly List<Action> indicators = new();
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
@@ -42,239 +47,332 @@ public partial class MainWindow : Window
         };
     }
 
+
     public MainWindow()
     {
+        sound = new Sound(options);
         InitializeComponent();
         DarkFrame(this);
+        UserName.Text = options.Name;
+        Radio.IsChecked = options.Radio;
+        Filters.IsChecked = options.Filters;
+        Gain.IsChecked = options.Gain;
+        Internet.IsChecked = options.Internet;
+        Hotkey.Content = options.KeyName;
         Build.Content = "v" + Updater.Current;
-        tick.Tick += (_, _) => RefreshCall();
-        AudioButtons();
+        StateChanged += (_, _) =>
+        {
+            Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
+            MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+        };
+        tick.Tick += (_, _) => Refresh();
+        Deactivated += (_, _) => { if (capturing) CancelKey(); };
         Closing += (_, e) =>
         {
-            if (installing) e.Cancel = true;
-            if (session == null) return;
-            closing = e.Cancel = true;
-            session.Cancel();
+            if (installing) { e.Cancel = true; return; }
+            if (session != null)
+            {
+                e.Cancel = true; closing = true;
+                _ = Leave();
+                return;
+            }
+            SaveOptions();
+            tick.Stop();
+            sound.Dispose();
         };
+        tick.Start();
     }
 
+    private void MinClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void MaxClick(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void CloseClick(object sender, RoutedEventArgs e) => Close();
     private void LicensesClick(object sender, RoutedEventArgs e)
     {
         using var text = new StreamReader(typeof(App).Assembly.GetManifestResourceStream("Zvonilka.THIRD-PARTY-NOTICES.txt"));
         var dialog = new Window
         {
-            Owner = this, Title = "Лицензии библиотек", Width = 620, Height = 470,
+            Owner = this,
+            Title = "Лицензии библиотек",
+            Width = 620,
+            Height = 470,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new TextBox { Text = text.ReadToEnd(), IsReadOnly = true,
-                TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Background = Background, Foreground = Foreground, Padding = new Thickness(16) }
+            Content = new TextBox
+            {
+                Text = text.ReadToEnd(),
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = Background,
+                Foreground = Foreground,
+                Padding = new Thickness(16)
+            }
         };
         DarkFrame(dialog);
         dialog.ShowDialog();
     }
 
-    private void NetworkClick(object sender, RoutedEventArgs e)
+
+    private void SaveOptions()
     {
-        var open = Network.Visibility != Visibility.Visible;
-        Network.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        NetworkToggle.Content = open ? "−  Сеть" : "+  Сеть";
+        options.Name = UserName.Text.Trim();
+        if (!options.Save()) Status.Text = "Не удалось сохранить настройки.";
+    }
+    private static Visibility Show(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
+    private void Page()
+    {
+        Home.Visibility = Show(!settings && session == null);
+        Calling.Visibility = Show(!settings && session != null);
+        Settings.Visibility = Show(settings);
+        Internet.IsEnabled = session == null;
+    }
+    private void SettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (installing) return;
+        CancelKey();
+        StopTest();
+        settings = !settings;
+        if (settings)
+        {
+            selecting = true;
+            Fill(Inputs, true, options.Input);
+            Fill(Outputs, false, options.Output);
+            selecting = false;
+        }
+        else SaveOptions();
+        Page();
+        Refresh();
+    }
+    private static void Fill(ComboBox list, bool mic, string selected)
+    {
+        var devices = DeviceChoice.List(mic);
+        list.ItemsSource = devices;
+        list.SelectedItem = devices.FirstOrDefault(d => d.Id == selected) ?? devices[0];
+    }
+    private void DeviceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (selecting || ((ComboBox)sender).SelectedItem is not DeviceChoice choice) return;
+        StopTest();
+        if (sender == Inputs) options.Input = choice.Id; else options.Output = choice.Id;
+        sound.CloseDevices();
+        SaveOptions();
+    }
+    private void RadioClick(object sender, RoutedEventArgs e)
+    {
+        options.Radio = Radio.IsChecked == true;
+        Keyboard.ClearFocus();
+        SaveOptions();
+        Refresh();
+    }
+    private void OptionClick(object sender, RoutedEventArgs e)
+    {
+        options.Filters = Filters.IsChecked == true;
+        options.Gain = Gain.IsChecked == true;
+        options.Internet = Internet.IsChecked == true;
+        SaveOptions();
+    }
+    private void HotkeyClick(object sender, RoutedEventArgs e)
+    {
+        if (capturing) { CancelKey(); return; }
+        capturing = true;
+        sound.Blocked = true;
+        Hotkey.Content = "…";
+        KeyHint.Text = "Нажмите новую клавишу. Esc — отмена.";
+    }
+    private void CancelKey()
+    {
+        capturing = false;
+        sound.Blocked = leaving || test != 0;
+        Hotkey.Content = options.KeyName;
+        KeyHint.Text = "Для замены нажмите на клавишу справа.";
+    }
+    private void OnKey(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (capturing)
+        {
+            e.Handled = true;
+            if (key == Key.Escape) { CancelKey(); return; }
+            if (key is Key.LWin or Key.RWin or Key.Tab or Key.System or Key.None || e.IsRepeat) return;
+            int code = KeyInterop.VirtualKeyFromKey(key);
+            if (code <= 0 || code >= 255) return;
+            options.KeyCode = code;
+            CancelKey();
+            Keyboard.ClearFocus();
+            SaveOptions();
+        }
+        else if (settings && key == Key.Escape && !Inputs.IsDropDownOpen && !Outputs.IsDropDownOpen)
+        { e.Handled = true; SettingsClick(sender, e); }
+        else if (!settings && session != null && options.Radio && KeyInterop.VirtualKeyFromKey(key) == options.KeyCode)
+            e.Handled = true;
+    }
+    private void TestClick(object sender, RoutedEventArgs e)
+    {
+        int next = sender == TestInput ? 1 : 2;
+        if (test == next) { StopTest(); return; }
+        CancelKey();
+        test = next;
+        sound.Blocked = true;
+        testEnd = DateTime.UtcNow.AddSeconds(test == 1 ? 6 : 1.2);
+        TestInput.Content = test == 1 ? "■  Стоп" : "▶  Проверить";
+        TestOutput.Content = test == 2 ? "■  Стоп" : "▶  Проверить";
+        Refresh();
+    }
+    private void StopTest()
+    {
+        if (test != 0) sound.CloseDevices();
+        test = 0; Level.Value = 0;
+        sound.Blocked = leaving || capturing;
+        TestInput.Content = TestOutput.Content = "▶  Проверить";
+        DeviceHint.Text = "";
     }
 
     private void MicClick(object sender, RoutedEventArgs e)
     {
-        muted = !muted;
-        AudioButtons();
+        sound.Mute = !sound.Mute;
+        if (sound.Mute) call?.SetMuted(true);
+        Refresh();
     }
-
     private void SpeakerClick(object sender, RoutedEventArgs e)
     {
-        deafened = !deafened;
-        AudioButtons();
+        if (call != null) call.Deafened = !call.Deafened;
+        Refresh();
     }
-
-    private void AudioButtons()
+    private void AudioButtons(Conference room)
     {
-        Mic.Content = muted ? "Микрофон выкл." : "Микрофон вкл.";
-        Speaker.Content = deafened ? "Звук выкл." : "Звук вкл.";
-        Mic.Background = (Brush)FindResource(muted ? "Off" : "Panel");
-        Speaker.Background = (Brush)FindResource(deafened ? "Off" : "Panel");
-        if (call == null) return;
-        call.Muted = muted;
-        call.Deafened = deafened;
+        bool live = options.Radio && !room.Me.Muted && room.HasListeners;
+        MicPanel.Background = sound.Mute ? (Brush)FindResource("Off") : live ? Brushes.DimGray : (Brush)FindResource("Panel");
+        Mic.Foreground = sound.Mute ? Brushes.LightSalmon : Brushes.WhiteSmoke;
+        MicSlash.Visibility = Show(sound.Mute);
+        MicLabel.Text = sound.Mute ? "Микрофон выкл." : options.Radio ? (live ? "Вы говорите" : "Микрофон") : "Микрофон вкл.";
+        Radio.Content = "Режим рации" + (options.Radio ? " · " + options.KeyName : "");
+        Speaker.Background = (Brush)FindResource(room.Deafened ? "Off" : "Panel");
+        Speaker.Content = room.Deafened ? "\uE74F" : "\uE767";
+        Speaker.ToolTip = room.Deafened ? "Включить звук" : "Выключить звук";
     }
 
-
-    private void RefreshCall()
+    private void Notice(string text)
     {
-        if (Waiting.IsVisible)
-        {
-            var remaining = TimeSpan.FromMinutes(10) - watch.Elapsed;
-            Countdown.Text = remaining.ToString(@"mm\:ss");
-            if (replyAccepted is TimeSpan start)
-            {
-                int seconds = 45 - (int)(watch.Elapsed - start).TotalSeconds;
-                Detail.Text = seconds > 0 ? $"Ответ принят. Пробуем подключиться ещё {seconds} с." :
-                    "Нет связи. Попробуйте поменяться ролями или использовать общую VPN.";
-            }
-        }
-        if (call == null || !Calling.IsVisible) return;
-        Duration.Text = watch.Elapsed.ToString(@"hh\:mm\:ss");
-        Level.Value = muted ? 0 : call.LocalLevel;
-        Incoming.Value = call.RemoteLevel;
-        Remote.Text = call.PeerMuted ? "У собеседника выключен микрофон" : "Голос собеседника";
+        notice = text;
+        noticeUntil = DateTime.UtcNow.AddSeconds(3);
     }
-
     private void CopyClick(object sender, RoutedEventArgs e) => CopyInvitation();
-
     private void CopyInvitation()
     {
-        var text = reply ?? offer?.Link;
-        if (text == null) return;
+        if (call?.Invite is not Offer offer) return;
         try
         {
-            Clipboard.SetText(text);
-            if (reply == null) Copy.Content = "Скопировать ещё раз";
-            Status.Text = reply == null ? "Ссылка скопирована. Отправьте её другу." :
-                "Ответ скопирован. Отправьте его создателю комнаты.";
+            Clipboard.SetText(GroupNetwork.Link(offer));
+            CopyLabel.Text = "Скопировано";
+            Notice("Ссылка скопирована");
         }
-        catch { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
+        catch (ExternalException) { Notice("Буфер занят. Нажмите на название комнаты ещё раз."); }
     }
 
-    private void ApplyReplyClick(object sender, RoutedEventArgs e)
+    private void Refresh()
     {
-        if (offer == null || punch == null) return;
-        try
+        if (session == null && !settings && test == 0) return;
+        if (test != 0 && DateTime.UtcNow >= testEnd) StopTest();
+        sound.Update(leaving ? null : call, test == 1, test == 2);
+        if (settings)
         {
-            punch.SetReply(offer.ReadReply(Clipboard.GetText()));
-            replyAccepted = watch.Elapsed;
-            Status.Text = "";
+            Level.Value = test == 1 ? sound.Level : 0;
+            DeviceHint.Text = sound.Warning.Length > 0 ? sound.Warning : test == 1 ? "Говорите в микрофон. Индикатор показывает громкость." :
+                test == 2 ? "Воспроизводится тестовый сигнал." : "";
+            DeviceHint.Visibility = Show(DeviceHint.Text.Length != 0);
         }
-        catch (FormatException) { Status.Text = "Скопируйте ответный код этой комнаты. Он начинается с zvr_"; }
-        catch (ExternalException) { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
+        var c = call;
+        if (c == null) return;
+        if (c.Hosting && !copied && c.Invite != null)
+        {
+            copied = true;
+            CopyInvitation();
+        }
+        if (settings) return;
+        Copy.IsEnabled = c.Invite != null && c.HostName.Length > 0;
+        RoomName.Text = c.HostName.Length == 0 ? "Вход в комнату…" : c.HostName + " Room";
+        if (DateTime.UtcNow >= noticeUntil) CopyLabel.Text = "Ссылка";
+        var people = c.People;
+        if (shown != people)
+        {
+            Members.Children.Clear();
+            indicators.Clear();
+            foreach (var person in people.OrderByDescending(p => p == c.Me))
+                Members.Children.Add(MakeMember(person, person == c.Me, Array.IndexOf(people, person)));
+            shown = people;
+        }
+        foreach (var refresh in indicators) refresh();
+        WaitNote.Text = people.Length > 1 ? "" : c.Hosting && c.Invite != null ? "Ждём участников…" : "";
+        Duration.Text = clock.Elapsed.ToString(@"hh\:mm\:ss");
+        string condition = c.Status.Length > 0 ? c.Status :
+            c.Hosting && options.Internet && c.Waiting == 0 && clock.Elapsed.TotalSeconds > 8 ? "Прямой вход · проверяем резерв" :
+            people.Length > 1 ? "На связи" : "Комната открыта";
+        CallStatus.Text = leaving ? "Выходим…" : DateTime.UtcNow < noticeUntil ? notice :
+            sound.Warning.Length > 0 ? sound.Warning : condition;
+        CallStatus.ToolTip = c.ViaRelay ? "Есть подключение через Cloudflare" : !options.Internet ? "Прямой TCP" : c.Waiting > 0 ? "Резерв Cloudflare доступен" : "Прямое подключение";
+        Signal.Opacity = c.Connected && c.Invite != null ? 1 : .35;
+        AudioButtons(c);
     }
-
-    private void EndClick(object sender, RoutedEventArgs e)
-    {
-        End.IsEnabled = false;
-        session?.Cancel();
-    }
-
     private async void HostClick(object sender, RoutedEventArgs e) => await StartAsync(null);
-
     private async void JoinClick(object sender, RoutedEventArgs e)
     {
-        try { await StartAsync(Offer.Parse(Clipboard.GetText())); }
+        try { await StartAsync(GroupNetwork.Parse(Clipboard.GetText())); }
         catch (FormatException ex) { Status.Text = ex.Message; }
-        catch (ExternalException) { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
+        catch (ExternalException) { Status.Text = "Буфер обмена занят. Повторите попытку."; }
     }
-
-    private async Task<IVoiceLink> HostAsync(CancellationToken token)
-    {
-        IPAddress? manual = null;
-        if (ManualAddress.Text.Trim().Length != 0 &&
-            (!IPAddress.TryParse(ManualAddress.Text.Trim(), out manual) || !Invitation.ValidAddress(manual)))
-            throw new InvalidOperationException("Проверьте дополнительный IP в разделе «Сеть».");
-        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
-        try
-        {
-            return await DirectCall.Host(AutoMap.IsChecked == true, manual, (code, udp, details) =>
-            {
-                waiting.CancelAfter(TimeSpan.FromMinutes(10));
-                offer = code;
-                punch = udp;
-                ApplyReply.Visibility = udp == null ? Visibility.Collapsed : Visibility.Visible;
-                Detail.Text = details;
-                Copy.Content = "Скопировать приглашение";
-                End.Content = "Закрыть комнату";
-                Waiting.Visibility = Visibility.Visible;
-                CopyInvitation();
-                watch.Restart();
-                tick.Start();
-                RefreshCall();
-            }, waiting.Token, message => Detail.Text = message);
-        }
-        catch (Exception) when (waiting.IsCancellationRequested && !token.IsCancellationRequested)
-        {
-            throw new TimeoutException("Время ожидания истекло. Создайте новую комнату.");
-        }
-    }
-
-    private void ShowReply(string? code)
-    {
-        reply = code;
-        Status.Text = code == null ? "STUN не ответил. Пробуем прямое подключение…" : "";
-        CopyReply.Content = "Скопировать ответ";
-        ReplyPanel.Visibility = code == null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private async Task StartAsync(Offer? invite)
+    private async Task StartAsync(Offer? offer)
     {
         if (session != null) return;
+        SaveOptions();
         using var current = new CancellationTokenSource();
         session = current;
-        Update.IsEnabled = false;
-        Home.Visibility = Visibility.Collapsed;
-        End.IsEnabled = true;
-        End.Content = "Отмена";
-        End.Visibility = Visibility.Visible;
-        Status.Text = invite == null ? "Создаём комнату…" : "Подключаемся…";
+        using var active = new Conference(options.Name, offer == null);
+        call = active;
+        copied = false; End.IsEnabled = true; leaving = false;
+        sound.Blocked = false;
+        Status.Text = "";
+        clock.Restart();
+        noticeUntil = DateTime.MinValue;
+        Page(); Refresh();
         try
         {
-            using var link = invite == null ? await HostAsync(current.Token) :
-                await DirectCall.Join(invite, AutoMap.IsChecked == true, ShowReply, current.Token,
-                    message => Status.Text = message);
-            Waiting.Visibility = ReplyPanel.Visibility = Visibility.Collapsed;
-            Protocol.Text = "На связи  ·  " + link.Protocol;
-            current.Token.ThrowIfCancellationRequested();
-            call = new AudioCall();
-            AudioButtons();
-            Status.Text = "Подключаем микрофон…";
-            await Task.Run(() => call.Run(link, current.Token, () => Dispatcher.Invoke(() =>
-            {
-                watch.Restart();
-                tick.Start();
-                End.Content = "Завершить звонок";
-                Calling.Visibility = Visibility.Visible;
-                Status.Text = "";
-                RefreshCall();
-            })));
+            await Task.Run(() => active.Run(offer, options.Internet, current.Token));
+            if (!leaving) Status.Text = active.Status;
         }
         catch (Exception ex)
         {
-            Status.Text = current.IsCancellationRequested ? "" : ex switch
+            if (!leaving) Status.Text = ex switch
             {
-                TimeoutException => ex.Message,
-                NAudio.MmException => "Проверьте микрофон, наушники и доступ к микрофону в Windows.",
-                DllNotFoundException or BadImageFormatException => "Не удалось загрузить шумоподавление. Проверьте сборку приложения.",
-                AuthenticationException => "Не удалось подтвердить приглашение. Попросите новый код.",
-                SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } when invite == null && call == null => "Порт 45831 занят. Закройте другую комнату.",
-                InvalidOperationException when call == null => ex.Message,
-                _ when call != null => "Связь прервана или собеседник завершил звонок.",
-                _ => "Нет соединения. Создайте новую комнату или поменяйтесь ролями."
+                SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } => "Порт 45831 занят. Закройте другую комнату.",
+                InvalidOperationException => "Проверьте подключение к сети.",
+                _ => "Не удалось установить связь. Проверьте сеть и повторите попытку."
             };
         }
         finally
         {
-            if (current.IsCancellationRequested) Status.Text = "";
-            session = null;
-            offer = null;
-            punch = null;
-            reply = null;
-            replyAccepted = null;
-            ReplyPanel.Visibility = Visibility.Collapsed;
-            call = null;
-            tick.Stop();
-            Level.Value = 0;
-            Home.Visibility = Visibility.Visible;
-            Waiting.Visibility = Calling.Visibility = End.Visibility = Visibility.Collapsed;
-            Update.IsEnabled = true;
+            sound.CloseDevices();
+            call = null; session = null;
+            shown = null; indicators.Clear(); Members.Children.Clear();
+            leaving = false; settings = false; StopTest(); CancelKey();
+            Page();
             if (closing) Close();
         }
+    }
+    private async void EndClick(object sender, RoutedEventArgs e) => await Leave();
+    private async Task Leave()
+    {
+        var current = session;
+        if (current == null || leaving) return;
+        leaving = true;
+        End.IsEnabled = false;
+        sound.Blocked = true;
+        sound.CloseDevices();
+        if (call != null) await call.Leave();
+        if (current == session) await Task.Run(() => current.Cancel());
     }
 
     private async void UpdateClick(object sender, RoutedEventArgs e)
     {
-        Update.IsEnabled = Home.IsEnabled = false;
+        Update.IsEnabled = Home.IsEnabled = Gear.IsEnabled = false;
         Status.Text = "Проверяем обновления на GitHub…";
         try
         {
@@ -303,6 +401,6 @@ public partial class MainWindow : Window
                 _ => "Не удалось обновить приложение. Проверьте доступ к GitHub и повторите позже."
             };
         }
-        finally { installing = false; Update.IsEnabled = Home.IsEnabled = true; }
+        finally { installing = false; Update.IsEnabled = Home.IsEnabled = Gear.IsEnabled = true; }
     }
 }
