@@ -1,0 +1,160 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Org.BouncyCastle.Tls;
+
+namespace Zvonilka;
+
+// The Worker sees a random-looking rendezvous ID and forwards DTLS records.
+// This socket is never given the invitation or the key used to encrypt speech.
+internal sealed class Relay : DatagramTransport, IDisposable
+{
+    private const string DefaultOrigin = "wss://zvonilka-rooms.moseenkowam.workers.dev";
+    internal static string Origin = Environment.GetEnvironmentVariable("ZVONILKA_RELAY") ?? DefaultOrigin;
+    private readonly ClientWebSocket ws = new ClientWebSocket();
+    private readonly byte[] readBuffer = new byte[1472];
+    private Task<(WebSocketMessageType Kind, int Size)>? pending;
+    private int closed;
+    private bool transferred;
+
+    private Relay() { }
+
+    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false)
+    {
+        if (!Uri.TryCreate(Origin, UriKind.Absolute, out var origin) ||
+            !(origin.Scheme == "wss" || (origin.Scheme == "ws" && origin.IsLoopback)) ||
+            origin.UserInfo.Length > 0 || origin.PathAndQuery != "/" || origin.Fragment.Length > 0)
+            return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(4800);
+        var url = new Uri(origin, host ? "/v1/host" : "/v1/guest");
+        try
+        {
+            try { return await Connect(url, offer.RoomId, timeout.Token).ConfigureAwait(false); }
+            catch (WebSocketException ex) when (Status(ex) is 404 or >= 500)
+            {
+                // An edge may briefly return an error while a new deployment propagates.
+                await Task.Delay(450, timeout.Token).ConfigureAwait(false);
+                return await Connect(url, offer.RoomId, timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception) when (!diagnostic) { return null; }
+    }
+
+    internal static int Status(WebSocketException ex) =>
+        ex.InnerException is WebException { Response: HttpWebResponse response } ? (int)response.StatusCode : 0;
+
+    private static async Task<Relay> Connect(Uri url, string roomId, CancellationToken token)
+    {
+        var channel = new Relay();
+        try
+        {
+            channel.ws.Options.AddSubProtocol(roomId);
+            channel.ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            await channel.ws.ConnectAsync(url, token).ConfigureAwait(false);
+            if (channel.ws.SubProtocol != roomId) throw new IOException();
+            return channel;
+        }
+        catch
+        {
+            channel.Close();
+            throw;
+        }
+    }
+
+    private async Task<(WebSocketMessageType Kind, int Size)> ReadMessage(CancellationToken token)
+    {
+        int count = 0;
+        while (true)
+        {
+            if (count >= readBuffer.Length) throw new InvalidDataException();
+            var space = new ArraySegment<byte>(readBuffer, count, readBuffer.Length - count);
+            var result = await ws.ReceiveAsync(space, token).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close) throw new EndOfStreamException();
+            count += result.Count;
+            if (result.EndOfMessage) return (result.MessageType, count);
+        }
+    }
+
+    public async Task Signal(string message, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(3000);
+        await ws.SendAsync(new ArraySegment<byte>(Encoding.ASCII.GetBytes(message)),
+            WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
+    }
+
+    public async Task<IVoiceLink> Listen(Offer offer, Punch? punch, CancellationToken token)
+    {
+        using var abort = token.Register(Close);
+        while (true)
+        {
+            var signal = await ReadMessage(token).ConfigureAwait(false);
+            if (signal.Kind != WebSocketMessageType.Text || signal.Size > 100) throw new InvalidDataException();
+            var text = Encoding.ASCII.GetString(readBuffer, 0, signal.Size);
+            if (text == offer.RelayRequest) return await Secure(offer, true, token).ConfigureAwait(false);
+            var ep = offer.ReadReply(text);
+            punch?.SetReply(ep);
+        }
+    }
+
+    public async Task<IVoiceLink> Secure(Offer offer, bool host, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(12000);
+        using var abort = limit.Token.Register(Close);
+        var link = await Task.Run(() => new UdpLink(this, host, offer, "Cloudflare · DTLS")).ConfigureAwait(false);
+        limit.Token.ThrowIfCancellationRequested();
+        transferred = true;
+        return link;
+    }
+
+    public int GetReceiveLimit() => readBuffer.Length;
+    public int GetSendLimit() => 1400;
+
+    public void Send(byte[] data, int offset, int count)
+    {
+        try
+        {
+            var sending = ws.SendAsync(new ArraySegment<byte>(data, offset, count),
+                WebSocketMessageType.Binary, true, CancellationToken.None);
+            if (!sending.Wait(3000)) { Close(); throw new IOException("Relay timeout"); }
+        }
+        catch (Exception e) when (e is WebSocketException or AggregateException or InvalidOperationException)
+        {
+            throw new IOException("Relay disconnected", e);
+        }
+    }
+
+    public int Receive(byte[] data, int offset, int count, int waitMillis)
+    {
+        // A DTLS timeout may retry the handshake. Keep just one outstanding WebSocket receive.
+        try
+        {
+            pending ??= ReadMessage(CancellationToken.None);
+            if (!pending.Wait(waitMillis == 0 ? Timeout.Infinite : waitMillis)) return -1;
+            var message = pending.Result;
+            pending = null;
+            if (message.Kind != WebSocketMessageType.Binary || message.Size > count) throw new InvalidDataException();
+            Buffer.BlockCopy(readBuffer, 0, data, offset, message.Size);
+            return message.Size;
+        }
+        catch (AggregateException e) { throw new IOException("Relay disconnected", e); }
+    }
+
+    public void Close()
+    {
+        if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        ws.Abort();
+        ws.Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (!transferred) Close();
+    }
+}

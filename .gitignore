@@ -9,3 +9,7 @@ artifacts/
 FodyWeavers.xsd
 costuraX86/
 costuraX64/
+.wrangler/
+node_modules/
+.dev.vars*
+.env*

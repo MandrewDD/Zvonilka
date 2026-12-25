@@ -73,7 +73,7 @@
                             Foreground="{StaticResource Muted}" Margin="0,8,0,0" HorizontalAlignment="Left" Padding="0,4" FontSize="13"/>
                         <StackPanel x:Name="Network" Visibility="Collapsed" Margin="0,8,0,0">
                             <CheckBox x:Name="AutoMap" IsChecked="True" Foreground="#E1E4E8" VerticalContentAlignment="Center"
-                                      Content="Публичный STUN и временный UPnP"/>
+                                      Content="Интернет · STUN, UPnP и Cloudflare"/>
                             <TextBlock Style="{StaticResource Hint}" Text="Дополнительный IP для своей комнаты" Margin="0,8,0,4"/>
                             <TextBox x:Name="ManualAddress" MaxLength="45" AutomationProperties.Name="Дополнительный IP"/>
                         </StackPanel>
@@ -85,7 +85,10 @@
                     </DockPanel>
                     <Button x:Name="Copy" Background="{StaticResource Action}" Foreground="#0D211B" Content="Скопировать приглашение" Click="CopyClick"/>
                     <TextBlock x:Name="Detail" Style="{StaticResource Hint}" Margin="0,10,0,8"/>
-                    <Button x:Name="ApplyReply" Content="Вставить ответ друга" Click="ApplyReplyClick"/>
+                    <Button x:Name="ApplyReply" Content="Вставить ответ друга" Click="ApplyReplyClick"
+                            Background="Transparent" Foreground="{StaticResource Muted}" FontSize="13"
+                            HorizontalAlignment="Left" Padding="0,4"
+                            ToolTip="Только если друг прислал код zvr_ вместо автоматического подключения"/>
                 </StackPanel>
                 <StackPanel x:Name="ReplyPanel" Visibility="Collapsed">
                     <TextBlock Text="Отправьте ответ создателю комнаты. Когда он вставит код, соединение продолжится автоматически." Style="{StaticResource Hint}" Margin="0,0,0,12"/>

@@ -15,6 +15,7 @@ internal sealed class Punch : IDisposable
     private Stun? stun;
     private volatile IPEndPoint? reply;
     private bool transferred;
+    public volatile bool PeerDetected;
     public IPEndPoint? External { get; private set; }
     internal int Port => ((IPEndPoint)socket.LocalEndPoint).Port;
 
@@ -73,6 +74,7 @@ internal sealed class Punch : IDisposable
             try { n = socket.ReceiveFrom(packet, ref source); }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.MessageSize) { continue; }
             if (n != expected.Length || !Arrays.FixedTimeEquals(n, packet, 0, expected, 0)) continue;
+            PeerDetected = true;
             socket.Connect(source);
             socket.Send(request);
             var link = new UdpLink(socket, host, offer);

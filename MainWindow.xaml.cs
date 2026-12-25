@@ -191,7 +191,7 @@ public partial class MainWindow : Window
                 watch.Restart();
                 tick.Start();
                 RefreshCall();
-            }, waiting.Token);
+            }, waiting.Token, message => Detail.Text = message);
         }
         catch (Exception) when (waiting.IsCancellationRequested && !token.IsCancellationRequested)
         {
@@ -221,7 +221,8 @@ public partial class MainWindow : Window
         try
         {
             using var link = invite == null ? await HostAsync(current.Token) :
-                await DirectCall.Join(invite, AutoMap.IsChecked == true, ShowReply, current.Token);
+                await DirectCall.Join(invite, AutoMap.IsChecked == true, ShowReply, current.Token,
+                    message => Status.Text = message);
             Waiting.Visibility = ReplyPanel.Visibility = Visibility.Collapsed;
             Protocol.Text = "На связи  ·  " + link.Protocol;
             current.Token.ThrowIfCancellationRequested();

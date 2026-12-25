@@ -78,17 +78,20 @@ internal sealed class UdpLink : IVoiceLink
         }
     }
 
-    private readonly Socket socket;
+    private readonly DatagramTransport transport;
     private readonly DtlsTransport channel;
     private readonly byte[] message = new byte[1400];
     private readonly object sendLock = new object();
     private bool stopped;
-    public string Protocol => "UDP · DTLS";
+    public string Protocol { get; }
 
     public UdpLink(Socket socket, bool host, Offer offer)
+        : this(new Transport(socket, host, offer), host, offer, "UDP · DTLS") { }
+
+    internal UdpLink(DatagramTransport transport, bool host, Offer offer, string protocol)
     {
-        this.socket = socket;
-        var transport = new Transport(socket, host, offer);
+        this.transport = transport;
+        Protocol = protocol;
         channel = host ? new DtlsServerProtocol().Accept(new Server(offer.MediaKey()), transport)
                        : new DtlsClientProtocol().Connect(new Client(offer.MediaKey()), transport);
     }
@@ -121,7 +124,7 @@ internal sealed class UdpLink : IVoiceLink
             stopped = true;
             try { channel.Send(new byte[] { 255, 255 }, 0, 2); }
             catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException) { }
-            finally { socket.Close(); }
+            finally { transport.Close(); }
         }
     }
     public void Dispose()

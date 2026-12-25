@@ -16,6 +16,52 @@ internal static class SelfTest
         if (!result) throw new Exception("Self-test failed.");
     }
 
+    // Explicit, separate network test. Never invoked by the offline self-test.
+    public static async Task VerifyRelay()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = stop.Token;
+        using var room = new Room(IPAddress.Loopback, 0);
+        var ip = IPAddress.Parse("192.0.2.3");
+        var offer = new Offer(room.Invite(ip), new[] { ip }, new[] { new IPEndPoint(ip, 50001) });
+        using var host = await Relay.Open(offer, true, token, diagnostic: true) ?? throw new IOException("Host unavailable");
+        using var guest = await Relay.Open(Offer.Parse(offer.Link), false, token, diagnostic: true) ?? throw new IOException("Join failed");
+        try
+        {
+            using var extra = await Relay.Open(offer, false, token, diagnostic: true);
+            throw new IOException("Third participant was not rejected");
+        }
+        catch (System.Net.WebSockets.WebSocketException ex) when (Relay.Status(ex) == 409) { }
+        var listening = host.Listen(offer, null, token);
+        await guest.Signal(offer.Reply(offer.Udp[0]), token);
+        await guest.Signal(offer.RelayRequest, token);
+        using var client = await guest.Secure(offer, false, token);
+        using var server = await listening;
+        using var a = new Voice(client);
+        using var b = new Voice(server);
+        var tone = Enumerable.Range(0, Voice.Samples).Select(i => (short)(12000 * Math.Sin(i * 0.08))).ToArray();
+        const int frames = 250;
+        async Task SendAudio(Voice voice)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < frames; i++)
+            {
+                voice.Send(tone);
+                int delay = (i + 1) * 20 - (int)clock.ElapsedMilliseconds;
+                if (delay > 0) await Task.Delay(delay, token);
+            }
+            voice.Send(null);
+        }
+        void ReadAudio(Voice voice)
+        {
+            var output = new short[Voice.Samples];
+            for (int i = 0; i < frames; i++)
+                Check(voice.Receive(output) && output.Max() > 500);
+            Check(!voice.Receive(output));
+        }
+        await Task.WhenAll(Task.Run(() => ReadAudio(a)), Task.Run(() => ReadAudio(b)), SendAudio(a), SendAudio(b));
+    }
+
     public static void Run()
     {
         TestMicrophone();
@@ -34,12 +80,14 @@ internal static class SelfTest
             new[] { new IPEndPoint(IPAddress.Parse("192.0.2.1"), 50021) });
         Check(Offer.Parse(offer.ToString()).ToString() == offer.ToString());
         Check(Offer.Parse(" " + offer.Link + "\r\n").Link == offer.Link);
+        Check(Offer.Parse(offer.Link).RoomId == offer.RoomId && offer.RoomId.Length == 47);
+        Check(offer.RoomId.Substring(4) != offer.RelayRequest.Substring(6));
         Check(Offer.Parse(raw).Legacy);
         try { Offer.Parse("https://example.com/" + offer.Link); Check(false); } catch (FormatException) { }
         var reply = offer.Reply(offer.Udp[0]);
         try { Offer.Parse(reply); Check(false); } catch (FormatException) { }
         Check(offer.ReadReply(reply).Equals(offer.Udp[0]));
-        try { offer.ReadReply(reply.Substring(0, 10) + "A9" + reply.Substring(12)); Check(false); }
+        try { offer.ReadReply(reply.Substring(0, 12) + (reply[12] == 'A' ? "B" : "A") + reply.Substring(13)); Check(false); }
         catch (FormatException) { }
         TestStun();
         TestUdp(invite, limit.Token, false);

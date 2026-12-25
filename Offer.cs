@@ -139,4 +139,7 @@ internal sealed class Offer
 
     public byte[] Probe(bool host) => Tag(new byte[] { 0x5a, 0x56, 2, host ? (byte)1 : (byte)0 });
     public byte[] MediaKey() => Tag(new byte[] { 0x5a, 0x56, 2, 2 });
+    // Never send the invitation or the key used to authenticate the audio to the rendezvous service.
+    public string RoomId => "zv1-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, 3 }));
+    public string RelayRequest => "relay-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, 4 }));
 }
