@@ -132,6 +132,27 @@ internal static class SelfTest
 
     private static void TestMicrophone()
     {
+        // Split and coalesced device callbacks must preserve the entire sample stream.
+        var input = new PcmFrames();
+        var original = Enumerable.Range(0, Voice.Samples * 8).Select(i => (byte)(i % 251)).ToArray();
+        var result = new byte[original.Length];
+        int consumed = 0, written = 0;
+        foreach (int length in new[] { 960, 960, 3840, 221, 1699 })
+        {
+            var part = original.Skip(consumed).Take(length).ToArray();
+            int offset = 0;
+            while (input.Read(part, part.Length, ref offset))
+            {
+                Buffer.BlockCopy(input.Samples, 0, result, written, Voice.Samples * 2);
+                written += Voice.Samples * 2;
+            }
+            consumed += length;
+        }
+        Check(written == original.Length && original.SequenceEqual(result));
+        int position = 0;
+        Check(!input.Read(original, 960, ref position));
+        input.Reset();
+        Check(!input.Read(original, 1920, ref position));
         using var processor = new MicrophoneProcessor();
         var frame = new short[Voice.Samples];
         var dry = Enumerable.Range(0, Voice.Samples).Select(i => (short)(490 * Math.Sin(.1 * i))).ToArray();

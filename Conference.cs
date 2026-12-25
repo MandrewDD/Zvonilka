@@ -68,11 +68,13 @@ internal sealed class Mix : IWaveProvider
     internal static readonly WaveFormat Format = new(Voice.Rate, 16, 1);
     public WaveFormat WaveFormat => Format;
     private readonly Conference room;
+    internal volatile int LastRead = Environment.TickCount;
     private int[] sum = Array.Empty<int>();
     private byte[] scratch = Array.Empty<byte>();
     public Mix(Conference room) => this.room = room;
     public int Read(byte[] buffer, int offset, int count)
     {
+        LastRead = Environment.TickCount;
         if (scratch.Length < count) { scratch = new byte[count]; sum = new int[count / 2]; }
         Array.Clear(sum, 0, count / 2);
         foreach (var p in room.People)
@@ -84,12 +86,15 @@ internal sealed class Mix : IWaveProvider
             for (int i = 0; i < count / 2; i++)
                 sum[i] += (short)(scratch[2 * i] | scratch[2 * i + 1] << 8) * gain / 100;
         }
+        bool signal = false;
         for (int i = 0; i < count / 2; i++)
         {
             int value = Math.Min(32767, Math.Max(-32768, sum[i]));
+            if (value > 180 || value < -180) signal = true;
             buffer[offset + 2 * i] = (byte)value;
             buffer[offset + 2 * i + 1] = (byte)(value >> 8);
         }
+        if (signal) Interlocked.Increment(ref room.OutputSignal);
         return count;
     }
 }
@@ -208,6 +213,12 @@ internal sealed class Conference : IDisposable
     internal volatile bool Ended;
     internal int Waiting, TcpPort;
     internal volatile int Reconnects;
+    // Session counters only. No samples, names or network addresses are logged.
+    internal int Captured, InputSignal, Encoded, Received, OutputSignal;
+    internal string AudioStats =>
+        $"Микрофон: {Captured} · с сигналом: {InputSignal}\n" +
+        $"Закодировано: {Encoded} · получено: {Received}\n" +
+        $"Выход с сигналом: {OutputSignal} · переподключений: {Reconnects}";
     internal bool HasListeners => Connected && links.Length > 0;
     internal bool ViaRelay => links.Any(p => p.Protocol.StartsWith("Cloudflare", StringComparison.Ordinal));
     internal string Route => links.FirstOrDefault()?.Protocol ?? "offline";
@@ -225,6 +236,7 @@ internal sealed class Conference : IDisposable
     internal void SendAudio(byte[] data, int count)
     {
         if (Me.Muted || !HasListeners) return;
+        Interlocked.Increment(ref Encoded);
         byte[] msg = new byte[17 + count];
         msg[0] = Speech;
         Me.Id.ToByteArray().CopyTo(msg, 1);
@@ -433,6 +445,7 @@ internal sealed class Conference : IDisposable
             foreach (var person in People) if (person.Id == id) { who = person; break; }
             if (who == null) return;
             who.Play(data, off + 17, n - 17);
+            Interlocked.Increment(ref Received);
             var peers = links;
             if (Hosting && peers.Length > 1)
             {

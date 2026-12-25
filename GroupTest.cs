@@ -113,6 +113,8 @@ internal static class GroupTest
             }
             Console.Error.WriteLine("Active mixed frames: " + string.Join(", ", heard));
             if (rooms.Any(c => c.Reconnects != 0 || !c.Connected) || heard.Any(n => n < 150)) throw new Exception("simultaneous speech");
+            if (rooms.Any(c => c.Encoded < 250 || c.Received < 150 || c.OutputSignal == 0))
+                throw new Exception("audio counters");
             foreach (var c in rooms) c.SetMuted(true);
             reconnect.DisconnectForTest();
             await Until(() => reconnect.Reconnects > 0 && reconnect.Connected && reconnect.Status == "" &&

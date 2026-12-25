@@ -277,7 +277,7 @@ public partial class MainWindow : Window
         {
             Level.Value = test == 1 ? sound.Level : 0;
             DeviceHint.Text = sound.Warning.Length > 0 ? sound.Warning : test == 1 ? "Говорите в микрофон. Индикатор показывает громкость." :
-                test == 2 ? "Воспроизводится тестовый сигнал." : "";
+                test == 2 ? "Воспроизводится тестовый сигнал." : call?.HasListeners == true ? call.AudioStats : "";
             DeviceHint.Visibility = Show(DeviceHint.Text.Length != 0);
         }
         var c = call;
@@ -308,7 +308,9 @@ public partial class MainWindow : Window
             people.Length > 1 ? "На связи" : "Комната открыта";
         CallStatus.Text = leaving ? "Выходим…" : DateTime.UtcNow < noticeUntil ? notice :
             sound.Warning.Length > 0 ? sound.Warning : condition;
-        CallStatus.ToolTip = c.ViaRelay ? "Есть подключение через Cloudflare" : !options.Internet ? "Прямой TCP" : c.Waiting > 0 ? "Резерв Cloudflare доступен" : "Прямое подключение";
+        CallStatus.ToolTip = c.HasListeners
+            ? (c.ViaRelay ? "Есть подключение через Cloudflare" : "Прямое подключение") + "\n" + c.AudioStats
+            : c.Waiting > 0 ? "Резерв Cloudflare доступен" : condition;
         Signal.Opacity = c.Connected && c.Invite != null ? 1 : .35;
         AudioButtons(c);
     }

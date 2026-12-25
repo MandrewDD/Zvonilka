@@ -116,6 +116,26 @@ internal sealed class Silence
     }
 }
 
+// WaveIn callbacks need not align with the 20 ms frames expected by Opus.
+internal sealed class PcmFrames
+{
+    internal readonly short[] Samples = new short[Voice.Samples];
+    private int used;
+    internal void Reset() => used = 0;
+
+    internal bool Read(byte[] source, int length, ref int offset)
+    {
+        const int size = Voice.Samples * sizeof(short);
+        int n = Math.Min(length - offset, size - used);
+        Buffer.BlockCopy(source, offset, Samples, used, n);
+        offset += n;
+        used += n;
+        if (used < size) return false;
+        used = 0;
+        return true;
+    }
+}
+
 internal sealed class Sound : IDisposable
 {
     private readonly Preferences preferences;
@@ -124,13 +144,17 @@ internal sealed class Sound : IDisposable
     private WaveOutEvent? output;
     private IOpusEncoder? encoder;
     private MicrophoneProcessor? processor;
-    private readonly short[] samples = new short[Voice.Samples];
+    private readonly PcmFrames frames = new();
     private readonly byte[] opus = new byte[400];
     private readonly Silence silence = new();
     private Conference? room;
     private volatile bool badInput, badOutput;
     private bool testingInput, testingOutput, transmitting, filter, gain;
     private int retryInput, retryOutput;
+    private volatile int lastInput;
+    private Mix? mix;
+    private int lastRestart;
+    private bool restarted;
     internal volatile bool Mute, Blocked;
     internal volatile int Level;
     internal string Warning = "";
@@ -148,6 +172,16 @@ internal sealed class Sound : IDisposable
         bool active = call?.HasListeners == true;
         bool wantInput = testIn || (active && !testOut && !Mute);
         bool wantOutput = testOut || active;
+        // An unplugged device can stop issuing callbacks without reporting an error.
+        // Digital silence still produces callbacks and must not trigger a restart.
+        int now = Environment.TickCount;
+        if (input != null && wantInput && unchecked(now - lastInput) > 3000) badInput = true;
+        if (output != null && active && mix != null && unchecked(now - mix.LastRead) > 3000) badOutput = true;
+        if ((input != null && wantInput && badInput) || (output != null && wantOutput && badOutput))
+        {
+            restarted = true;
+            lastRestart = now;
+        }
         if (input != null && (!wantInput || badInput)) CloseInput();
         if (output != null && (!wantOutput || badOutput)) CloseOutput();
         if (wantOutput && output == null && retryOutput-- <= 0)
@@ -157,8 +191,9 @@ internal sealed class Sound : IDisposable
                 badOutput = false;
                 var player = new WaveOutEvent { DeviceNumber = DeviceChoice.Pick(false, preferences.Output), DesiredLatency = 80, NumberOfBuffers = 4 };
                 output = player;
-                player.PlaybackStopped += (_, e) => { if (output == player && e.Exception != null) badOutput = true; };
-                player.Init(testOut ? (IWaveProvider)new TestTone() : new Mix(call!));
+                player.PlaybackStopped += (_, e) => { if (output == player) badOutput = true; };
+                mix = testOut ? null : new Mix(call!);
+                player.Init(testOut ? (IWaveProvider)new TestTone() : mix!);
                 player.Play();
             }
             catch (Exception) { CloseOutput(); retryOutput = 24; }
@@ -183,6 +218,7 @@ internal sealed class Sound : IDisposable
                     NumberOfBuffers = 4
                 };
                 input = recorder;
+                lastInput = Environment.TickCount;
                 recorder.DataAvailable += Capture;
                 recorder.RecordingStopped += (_, e) => { if (input == recorder) badInput = true; };
                 recorder.StartRecording();
@@ -190,51 +226,73 @@ internal sealed class Sound : IDisposable
             catch (Exception) { CloseInput(); retryInput = 24; }
         }
         if (!wantInput || testIn || input == null || Blocked || !preferences.Transmit)
+        {
+            if (!testIn && input != null)
+                lock (sync) { transmitting = false; frames.Reset(); }
             call?.SetMuted(true);
+        }
         Warning = wantOutput && output == null ? "Устройство вывода недоступно." :
-            wantInput && input == null ? "Проверьте микрофон и разрешения Windows." : "";
+            wantInput && input == null ? "Проверьте микрофон и разрешения Windows." :
+            restarted && unchecked((uint)(now - lastRestart)) < 2500 ? "Перезапуск звука…" : "";
     }
 
     private void Capture(object sender, WaveInEventArgs data)
     {
         lock (sync)
         {
-            if (sender != input || data.BytesRecorded != Voice.Samples * 2) return;
+            if (sender != input || data.BytesRecorded <= 0) return;
+            lastInput = Environment.TickCount;
             try
             {
-                var call = room;
-                if (!testingInput && (call == null || !call.HasListeners || Blocked || Mute || !preferences.Transmit))
+                int offset = 0;
+                while (offset < data.BytesRecorded)
                 {
-                    transmitting = false;
-                    call?.SetMuted(true);
-                    return;
+                    var call = room;
+                    if (!testingInput && (call == null || !call.HasListeners || Blocked || Mute || !preferences.Transmit))
+                    {
+                        frames.Reset();
+                        transmitting = false;
+                        call?.SetMuted(true);
+                        return;
+                    }
+                    if (!frames.Read(data.Buffer, data.BytesRecorded, ref offset)) break;
+                    ProcessFrame(frames.Samples, call);
                 }
-                if (!transmitting || filter != preferences.Filters || gain != preferences.Gain)
-                {
-                    filter = preferences.Filters; gain = preferences.Gain;
-                    processor!.Reset();
-                    silence.Reset();
-                    encoder?.ResetState();
-                    transmitting = true;
-                }
-                Buffer.BlockCopy(data.Buffer, 0, samples, 0, data.BytesRecorded);
-                processor!.Process(samples, filter, gain);
-                if (testingInput)
-                {
-                    int max = 0;
-                    foreach (int sample in samples) max = Math.Max(max, Math.Abs(sample));
-                    Level = Math.Min(100, (int)(150 * Math.Sqrt(max / 32768.0)));
-                    return;
-                }
-                if (Blocked || Mute || !preferences.Transmit) return;
-                call!.SetMuted(false);
-                call.Me.Meter(samples);
-                if (!silence.Keep(samples)) return;
-                int length = encoder!.Encode(samples, Voice.Samples, opus, opus.Length);
-                if (!Blocked && !Mute && preferences.Transmit) call.SendAudio(opus, length);
             }
             catch (Exception) { badInput = true; }
         }
+    }
+
+    private void ProcessFrame(short[] samples, Conference? call)
+    {
+        if (!transmitting || filter != preferences.Filters || gain != preferences.Gain)
+        {
+            filter = preferences.Filters; gain = preferences.Gain;
+            processor!.Reset();
+            silence.Reset();
+            encoder?.ResetState();
+            transmitting = true;
+        }
+        if (!testingInput)
+        {
+            Interlocked.Increment(ref call!.Captured);
+            foreach (int sample in samples)
+                if (Math.Abs(sample) > 180) { Interlocked.Increment(ref call.InputSignal); break; }
+        }
+        processor!.Process(samples, filter, gain);
+        if (testingInput)
+        {
+            int max = 0;
+            foreach (int sample in samples) max = Math.Max(max, Math.Abs(sample));
+            Level = Math.Min(100, (int)(150 * Math.Sqrt(max / 32768.0)));
+            return;
+        }
+        if (Blocked || Mute || !preferences.Transmit) return;
+        call!.SetMuted(false);
+        call.Me.Meter(samples);
+        if (!silence.Keep(samples)) return;
+        int length = encoder!.Encode(samples, Voice.Samples, opus, opus.Length);
+        if (!Blocked && !Mute && preferences.Transmit) call.SendAudio(opus, length);
     }
 
     private void CloseInput()
@@ -243,6 +301,7 @@ internal sealed class Sound : IDisposable
         lock (sync)
         {
             old = input; input = null;
+            frames.Reset();
             transmitting = false; Level = 0;
             room?.SetMuted(true);
         }
@@ -255,12 +314,14 @@ internal sealed class Sound : IDisposable
     {
         var old = output;
         output = null;
+        mix = null;
         try { old?.Dispose(); } catch (Exception) { }
     }
     internal void CloseDevices()
     {
         CloseInput(); CloseOutput();
         retryInput = retryOutput = 0;
+        restarted = false;
     }
     public void Dispose()
     {
