@@ -16,9 +16,9 @@ internal sealed class Voice : IDisposable
     private readonly IOpusEncoder encoder;
     private readonly IOpusDecoder decoder;
     private readonly byte[] outgoing = new byte[1277], incoming = new byte[1275];
-    private readonly Connection connection;
+    private readonly IVoiceLink connection;
 
-    public Voice(Connection connection)
+    public Voice(IVoiceLink connection)
     {
         this.connection = connection;
         OpusCodecFactory.AttemptToUseNativeLibrary = false;
@@ -33,16 +33,13 @@ internal sealed class Voice : IDisposable
         int size = input == null ? 0 : encoder.Encode(input, Samples, outgoing.AsSpan(2), 1275);
         outgoing[0] = (byte)(size >> 8);
         outgoing[1] = (byte)size;
-        connection.Stream.Write(outgoing, 0, size + 2);
+        connection.Send(outgoing, size + 2);
     }
 
     public bool Receive(short[] output)
     {
-        connection.ReadFully(incoming, 2);
-        int size = (incoming[0] << 8) | incoming[1];
+        int size = connection.Receive(incoming);
         if (size == 0) return false;
-        if (size > incoming.Length) throw new InvalidDataException();
-        connection.ReadFully(incoming, size);
         if (decoder.Decode(incoming.AsSpan(0, size), output, Samples, false) != Samples)
             throw new InvalidDataException();
         return true;
@@ -81,7 +78,7 @@ internal sealed class AudioCall
         if (!queue.TryAdd(samples)) pool.Add(samples);
     }
 
-    public void Run(Connection link, CancellationToken token, Action started)
+    public void Run(IVoiceLink link, CancellationToken token, Action started)
     {
         using var abort = token.Register(link.Abort);
         using var voice = new Voice(link);

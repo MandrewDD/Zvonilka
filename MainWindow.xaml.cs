@@ -1,7 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -20,14 +21,31 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly Stopwatch watch = new Stopwatch();
     private CancellationTokenSource? session;
-    private Room? room;
+    private Offer? offer;
+    private Punch? punch;
+    private string? reply;
     private AudioCall? call;
     private bool muted, deafened, closing, installing;
-    private string lastAddress = "";
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    private static void DarkFrame(Window window)
+    {
+        window.SourceInitialized += (_, _) =>
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            int enabled = 1;
+            if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
+            int square = 1;
+            DwmSetWindowAttribute(handle, 33, ref square, sizeof(int));
+        };
+    }
 
     public MainWindow()
     {
         InitializeComponent();
+        DarkFrame(this);
         Build.Content = "v" + Updater.Current;
         tick.Tick += (_, _) => RefreshCall();
         AudioButtons();
@@ -43,14 +61,23 @@ public partial class MainWindow : Window
     private void LicensesClick(object sender, RoutedEventArgs e)
     {
         using var text = new StreamReader(typeof(App).Assembly.GetManifestResourceStream("Zvonilka.THIRD-PARTY-NOTICES.txt"));
-        new Window
+        var dialog = new Window
         {
             Owner = this, Title = "Лицензии библиотек", Width = 620, Height = 470,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = new TextBox { Text = text.ReadToEnd(), IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Padding = new Thickness(16) }
-        }.ShowDialog();
+                Background = Background, Foreground = Foreground, Padding = new Thickness(16) }
+        };
+        DarkFrame(dialog);
+        dialog.ShowDialog();
+    }
+
+    private void NetworkClick(object sender, RoutedEventArgs e)
+    {
+        var open = Network.Visibility != Visibility.Visible;
+        Network.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        NetworkToggle.Content = open ? "−  Сеть" : "+  Сеть";
     }
 
     private void MicClick(object sender, RoutedEventArgs e)
@@ -69,29 +96,20 @@ public partial class MainWindow : Window
     {
         Mic.Content = muted ? "Микрофон выкл." : "Микрофон вкл.";
         Speaker.Content = deafened ? "Звук выкл." : "Звук вкл.";
-        Mic.Background = muted ? Brushes.MistyRose : SpeakerDefault();
-        Speaker.Background = deafened ? Brushes.MistyRose : SpeakerDefault();
+        Mic.Background = (Brush)FindResource(muted ? "Off" : "Panel");
+        Speaker.Background = (Brush)FindResource(deafened ? "Off" : "Panel");
         if (call == null) return;
         call.Muted = muted;
         call.Deafened = deafened;
     }
 
-    private static SolidColorBrush SpeakerDefault() => new SolidColorBrush(Color.FromRgb(229, 235, 239));
 
     private void RefreshCall()
     {
         if (Waiting.IsVisible)
         {
             var remaining = TimeSpan.FromMinutes(10) - watch.Elapsed;
-            Countdown.Text = "Одноразовое приглашение действует ещё " + remaining.ToString(@"mm\:ss");
-            if (lastAddress == Address.Text) return;
-            lastAddress = Address.Text;
-            Copy.Content = "Скопировать приглашение";
-            Copy.IsEnabled = IPAddress.TryParse(lastAddress, out var ip) && Invitation.ValidAddress(ip);
-            Scope.Text = !Copy.IsEnabled ? "Укажите IPv4 или IPv6" :
-                !Invitation.IsPublic(ip) ? "Локальный адрес · только в одной сети или VPN" :
-                ip.AddressFamily == AddressFamily.InterNetworkV6 ? "Обоим нужен IPv6 · доступность не проверена" :
-                "Внешний IPv4 · доступность не проверена";
+            Countdown.Text = remaining.ToString(@"mm\:ss");
         }
         if (call == null || !Calling.IsVisible) return;
         Duration.Text = watch.Elapsed.ToString(@"hh\:mm\:ss");
@@ -116,14 +134,28 @@ public partial class MainWindow : Window
 
     private void CopyClick(object sender, RoutedEventArgs e)
     {
-        if (room == null || !IPAddress.TryParse(Address.Text.Trim(), out var ip) || !Invitation.ValidAddress(ip)) return;
+        var text = reply ?? offer?.ToString();
+        if (text == null) return;
         try
         {
-            Clipboard.SetText(room.Invite(ip).ToString());
-            Copy.Content = "Скопировано ✓";
-            Status.Text = "Отправьте код другу. Не публикуйте его в открытом доступе.";
+            Clipboard.SetText(text);
+            ((Button)sender).Content = "Скопировано";
+            Status.Text = "Отправьте код собеседнику в личном сообщении.";
         }
         catch { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
+    }
+
+    private void ApplyReplyClick(object sender, RoutedEventArgs e)
+    {
+        if (offer == null || punch == null) return;
+        try
+        {
+            punch.SetReply(offer.ReadReply(Clipboard.GetText()));
+            Detail.Text = "Ответ принят. Устанавливаем соединение…";
+            Status.Text = "";
+        }
+        catch (FormatException) { Status.Text = "Скопируйте ответный код этой комнаты. Он начинается с zvr_"; }
+        catch (ExternalException) { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
     }
 
     private void EndClick(object sender, RoutedEventArgs e)
@@ -136,62 +168,50 @@ public partial class MainWindow : Window
 
     private async void JoinClick(object sender, RoutedEventArgs e)
     {
-        try { await StartAsync(Invitation.Parse(Code.Text)); }
+        try { await StartAsync(Offer.Parse(Code.Text)); }
         catch (FormatException ex) { Status.Text = ex.Message; }
     }
 
-    private async Task<Connection> HostAsync(CancellationToken token)
+    private async Task<IVoiceLink> HostAsync(CancellationToken token)
     {
+        IPAddress? manual = null;
+        if (ManualAddress.Text.Trim().Length != 0 &&
+            (!IPAddress.TryParse(ManualAddress.Text.Trim(), out manual) || !Invitation.ValidAddress(manual)))
+            throw new InvalidOperationException("Проверьте дополнительный IP в разделе «Сеть».");
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var lease = CancellationTokenSource.CreateLinkedTokenSource(waiting.Token);
-        waiting.CancelAfter(TimeSpan.FromMinutes(10));
-        var local = Router.Addresses().OrderBy(a => a.AddressFamily == AddressFamily.InterNetworkV6).ToArray();
-        if (local.Length == 0) throw new InvalidOperationException("Нет сетевого подключения.");
-        using var host = await Task.Run(() => new Room());
-        room = host;
-        Address.ItemsSource = local.Select(a => a.ToString()).ToArray();
-        var preferred = local.FirstOrDefault(Invitation.IsPublic) ?? local[0];
-        Address.Text = preferred.ToString();
-        lastAddress = "";
-        End.Content = "Закрыть комнату";
-        Status.Text = "";
-        Waiting.Visibility = Visibility.Visible;
-        watch.Restart();
-        tick.Start();
-        RefreshCall();
-        Task map = Task.CompletedTask;
-        if (AutoMap.IsChecked == true && !Invitation.IsPublic(preferred))
+        try
         {
-            Detail.Text = "Проверяем UPnP на роутере…";
-            map = Task.Run(() => Router.MapAsync((external, message) =>
-                Dispatcher.InvokeAsync(() =>
-                {
-                    if (lease.IsCancellationRequested || room != host) return;
-                    if (external != null)
-                    {
-                        if (Copy.Content.ToString() != "Скопировано ✓" && Address.Text == preferred.ToString())
-                            Address.Text = external.ToString();
-                        else message = "Для интернета укажите " + external + " и скопируйте код заново.";
-                    }
-                    Detail.Text = message;
-                }), lease.Token));
+            return await DirectCall.Host(AutoMap.IsChecked == true, manual, (code, udp, details) =>
+            {
+                waiting.CancelAfter(TimeSpan.FromMinutes(10));
+                offer = code;
+                punch = udp;
+                ApplyReply.Visibility = udp == null ? Visibility.Collapsed : Visibility.Visible;
+                Detail.Text = details;
+                Copy.Content = "Скопировать приглашение";
+                End.Content = "Закрыть комнату";
+                Status.Text = "";
+                Waiting.Visibility = Visibility.Visible;
+                watch.Restart();
+                tick.Start();
+                RefreshCall();
+            }, waiting.Token);
         }
-        else Detail.Text = "Для звонка через интернет нужен доступ к TCP-порту 45831 на этом ПК.";
-        try { return await Task.Run(() => host.WaitForGuest(waiting.Token)); }
         catch (Exception) when (waiting.IsCancellationRequested && !token.IsCancellationRequested)
         {
             throw new TimeoutException("Время ожидания истекло. Создайте новую комнату.");
         }
-        finally
-        {
-            lease.Cancel();
-            room = null;
-            Waiting.Visibility = Visibility.Collapsed;
-            await Task.WhenAny(map, Task.Delay(700));
-        }
     }
 
-    private async Task StartAsync(Invitation? invite)
+    private void ShowReply(string? code)
+    {
+        reply = code;
+        Status.Text = code == null ? "STUN не ответил. Пробуем прямое подключение…" : "";
+        CopyReply.Content = "Скопировать ответ";
+        ReplyPanel.Visibility = code == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async Task StartAsync(Offer? invite)
     {
         if (session != null) return;
         using var current = new CancellationTokenSource();
@@ -205,7 +225,9 @@ public partial class MainWindow : Window
         try
         {
             using var link = invite == null ? await HostAsync(current.Token) :
-                await Task.Run(() => Connection.Join(invite, current.Token));
+                await DirectCall.Join(invite, AutoMap.IsChecked == true, ShowReply, current.Token);
+            Waiting.Visibility = ReplyPanel.Visibility = Visibility.Collapsed;
+            Protocol.Text = "На связи  ·  " + link.Protocol;
             current.Token.ThrowIfCancellationRequested();
             Code.Clear();
             call = new AudioCall();
@@ -228,16 +250,20 @@ public partial class MainWindow : Window
                 TimeoutException => ex.Message,
                 NAudio.MmException => "Проверьте микрофон, наушники и доступ к микрофону в Windows.",
                 AuthenticationException => "Не удалось подтвердить приглашение. Попросите новый код.",
-                SocketException when invite == null && call == null => "Порт 45831 занят. Закройте другую комнату.",
+                SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } when invite == null && call == null => "Порт 45831 занят. Закройте другую комнату.",
                 InvalidOperationException when call == null => ex.Message,
                 _ when call != null => "Связь прервана или собеседник завершил звонок.",
-                _ => "Нет соединения. Проверьте приглашение и доступ к TCP 45831 или поменяйтесь ролями."
+                _ => "Нет соединения. Создайте новую комнату или поменяйтесь ролями."
             };
         }
         finally
         {
             if (current.IsCancellationRequested) Status.Text = "";
             session = null;
+            offer = null;
+            punch = null;
+            reply = null;
+            ReplyPanel.Visibility = Visibility.Collapsed;
             call = null;
             tick.Stop();
             Level.Value = 0;

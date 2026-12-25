@@ -1,106 +1,117 @@
 <Window x:Class="Zvonilka.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Звонилка" Width="454" Height="562" MinWidth="416" MinHeight="490"
-        WindowStartupLocation="CenterScreen" Background="#F6F8FA" Foreground="#162733"
+        Title="Звонилка" Width="410" Height="420" MinWidth="364" MinHeight="355"
+        WindowStartupLocation="CenterScreen" Background="#141618" Foreground="#F2F4F6"
         Icon="app.ico" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
     <Window.Resources>
-        <SolidColorBrush x:Key="Ink" Color="#172C34"/>
-        <SolidColorBrush x:Key="Muted" Color="#516573"/>
-        <SolidColorBrush x:Key="Mint" Color="#68EDBF"/>
+        <SolidColorBrush x:Key="Action" Color="#92E1C3"/>
+        <SolidColorBrush x:Key="Panel" Color="#2B2F33"/>
+        <SolidColorBrush x:Key="Off" Color="#5D3035"/>
+        <SolidColorBrush x:Key="Muted" Color="#AAB1B9"/>
         <Style TargetType="Button">
-            <Setter Property="Background" Value="#E5EBEF"/>
-            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="Background" Value="{StaticResource Panel}"/>
+            <Setter Property="Foreground" Value="#F4F6F8"/>
+            <Setter Property="Padding" Value="10,9"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="9"
-                                Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Face" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.83"/></Trigger>
-                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.63"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.48"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.82"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.60"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.46"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="#0F1012"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="CaretBrush" Value="White"/>
+            <Setter Property="BorderBrush" Value="#393D42"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="8,7"/>
+        </Style>
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="3"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="#303438"/>
+            <Setter Property="Foreground" Value="{StaticResource Action}"/>
         </Style>
         <Style TargetType="TextBlock" x:Key="Hint">
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="Foreground" Value="{StaticResource Muted}"/>
             <Setter Property="FontSize" Value="13"/>
         </Style>
-        <Style TargetType="TextBlock" x:Key="Heading">
-            <Setter Property="FontSize" Value="23"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-        </Style>
     </Window.Resources>
-    <Grid Margin="22,18,22,18">
+    <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel>
-            <Button x:Name="Update" DockPanel.Dock="Right" Click="UpdateClick" FontSize="13" Padding="11,7"
-                    ToolTip="Проверить обновления на GitHub" Content="↻  Обновить"/>
-            <Image Source="app.ico" Width="32" Height="32"/>
-            <TextBlock Text="Звонилка" FontSize="19" FontWeight="SemiBold" Margin="9,0" VerticalAlignment="Center"/>
-            <Button x:Name="Build" ToolTip="Лицензии библиотек" Background="Transparent" FontWeight="Normal"
+            <Button x:Name="Update" DockPanel.Dock="Right" Click="UpdateClick" Padding="10,5"
+                    ToolTip="Проверить обновления на GitHub" Content="Обновить"/>
+            <TextBlock Text="Звонилка" FontSize="17" FontWeight="SemiBold" Margin="0,0,8,0" VerticalAlignment="Center"/>
+            <Button x:Name="Build" ToolTip="Лицензии библиотек" Foreground="{StaticResource Muted}" Background="Transparent"
                     FontSize="13" Padding="0,4" HorizontalAlignment="Left" Click="LicensesClick"/>
         </DockPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,14">
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,12">
             <StackPanel VerticalAlignment="Center">
                 <StackPanel x:Name="Home">
-                    <TextBlock Text="Голосовой звонок" Style="{StaticResource Heading}"/>
-                    <TextBlock Text="Прямое соединение с одним собеседником" Style="{StaticResource Hint}" Margin="0,4,0,20"/>
-                    <Button Content="Создать комнату" Background="{StaticResource Mint}" Height="46" Click="HostClick"/>
-                    <CheckBox x:Name="AutoMap" IsChecked="True" Margin="2,11,0,24" FontSize="13" Foreground="{StaticResource Muted}"
-                              VerticalContentAlignment="Center" Content="Открыть порт через UPnP на время ожидания"/>
-                    <TextBlock Text="Есть приглашение?" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                    <Border Background="White" BorderBrush="#D7DFE4" BorderThickness="1" CornerRadius="8" Padding="10,4">
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="Вставить" Padding="8,6" FontSize="12" Click="PasteClick"/>
-                            <Grid Margin="0,0,7,0">
-                                <TextBlock x:Name="Placeholder" Text="Код от собеседника" VerticalAlignment="Center" IsHitTestVisible="False" Style="{StaticResource Hint}"/>
-                                <TextBox x:Name="Code" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center"
-                                         TextChanged="CodeChanged" KeyDown="CodeKey" MaxLength="256" AutomationProperties.Name="Код приглашения"/>
-                            </Grid>
-                        </DockPanel>
-                    </Border>
-                    <Button x:Name="Join" Background="{StaticResource Ink}" Foreground="White" Margin="0,10,0,0"
-                            Height="42" Click="JoinClick" Content="Подключиться"/>
+                    <Button Content="Создать комнату" Background="{StaticResource Action}" Foreground="#0D211B" FontWeight="SemiBold" Click="HostClick"/>
+                    <DockPanel Margin="0,16,0,6">
+                        <Button DockPanel.Dock="Right" Content="Вставить" Click="PasteClick"/>
+                        <Grid>
+                            <TextBox x:Name="Code" TextChanged="CodeChanged" KeyDown="CodeKey" MaxLength="256" AutomationProperties.Name="Код приглашения"/>
+                            <TextBlock x:Name="Placeholder" Text="Код приглашения" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Style="{StaticResource Hint}"/>
+                        </Grid>
+                    </DockPanel>
+                    <Button x:Name="Join" Click="JoinClick" Content="Подключиться"/>
+                    <Button x:Name="NetworkToggle" Content="+  Сеть" Click="NetworkClick" Background="Transparent"
+                            Foreground="{StaticResource Muted}" Margin="0,8,0,0" HorizontalAlignment="Left" Padding="0,4" FontSize="13"/>
+                        <StackPanel x:Name="Network" Visibility="Collapsed" Margin="0,8,0,0">
+                            <CheckBox x:Name="AutoMap" IsChecked="True" Foreground="#E1E4E8" VerticalContentAlignment="Center"
+                                      Content="Публичный STUN и временный UPnP"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Дополнительный IP для своей комнаты" Margin="0,8,0,4"/>
+                            <TextBox x:Name="ManualAddress" MaxLength="45" AutomationProperties.Name="Дополнительный IP"/>
+                        </StackPanel>
                 </StackPanel>
                 <StackPanel x:Name="Waiting" Visibility="Collapsed">
-                    <TextBlock Text="Ждём собеседника" Style="{StaticResource Heading}"/>
-                    <TextBlock x:Name="Countdown" Style="{StaticResource Hint}" Margin="0,4,0,18"/>
-                    <TextBlock Text="IP-адрес для приглашения" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                    <ComboBox x:Name="Address" IsEditable="True" Padding="8,7" VerticalContentAlignment="Center"/>
-                    <TextBlock x:Name="Scope" Margin="0,5,0,10" FontWeight="SemiBold" FontSize="13"/>
-                    <TextBlock x:Name="Detail" Style="{StaticResource Hint}" Margin="0,0,0,14"/>
-                    <Button x:Name="Copy" Background="{StaticResource Mint}" Content="Скопировать приглашение" Click="CopyClick" Height="44"/>
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock x:Name="Countdown" DockPanel.Dock="Right" Style="{StaticResource Hint}"/>
+                        <TextBlock Text="Ждём собеседника" FontWeight="SemiBold"/>
+                    </DockPanel>
+                    <Button x:Name="Copy" Background="{StaticResource Action}" Foreground="#0D211B" Content="Скопировать приглашение" Click="CopyClick"/>
+                    <TextBlock x:Name="Detail" Style="{StaticResource Hint}" Margin="0,10,0,8"/>
+                    <Button x:Name="ApplyReply" Content="Вставить ответ друга" Click="ApplyReplyClick"/>
+                </StackPanel>
+                <StackPanel x:Name="ReplyPanel" Visibility="Collapsed">
+                    <TextBlock Text="Отправьте ответ создателю комнаты. Когда он вставит код, соединение продолжится автоматически." Style="{StaticResource Hint}" Margin="0,0,0,12"/>
+                    <Button x:Name="CopyReply" Content="Скопировать ответ" Click="CopyClick" Background="{StaticResource Action}" Foreground="#0D211B"/>
                 </StackPanel>
                 <StackPanel x:Name="Calling" Visibility="Collapsed">
-                    <TextBlock Text="На связи" Style="{StaticResource Heading}" HorizontalAlignment="Center"/>
-                    <TextBlock x:Name="Duration" HorizontalAlignment="Center" FontSize="36" Margin="0,12"/>
-                    <ProgressBar x:Name="Incoming" Height="6" Foreground="#099D79" Background="#D8E5E9" BorderThickness="0" Margin="45,8"/>
-                    <TextBlock x:Name="Remote" Style="{StaticResource Hint}" HorizontalAlignment="Center" Margin="0,4,0,18"/>
+                    <TextBlock x:Name="Protocol" Style="{StaticResource Hint}" HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="Duration" HorizontalAlignment="Center" FontSize="30" Margin="0,6,0,18"/>
+                    <ProgressBar x:Name="Incoming"/>
+                    <TextBlock x:Name="Remote" Style="{StaticResource Hint}" HorizontalAlignment="Center" Margin="0,6,0,16"/>
                 </StackPanel>
-                <Button x:Name="End" Background="#FFE1E0" Foreground="#A72929" Margin="0,10,0,0" Height="42"
+                <Button x:Name="End" Background="#49292E" Foreground="#FFB8BB" Margin="0,8,0,0"
                         Visibility="Collapsed" Click="EndClick" Content="Закрыть комнату"/>
-                <TextBlock x:Name="Status" Style="{StaticResource Hint}" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="Status" Style="{StaticResource Hint}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </ScrollViewer>
         <StackPanel Grid.Row="2">
-            <ProgressBar x:Name="Level" Height="4" Foreground="#099D79" BorderThickness="0" Background="#DDE6EA" Margin="0,0,0,14"/>
+            <ProgressBar x:Name="Level" Margin="0,0,0,10"/>
             <UniformGrid Columns="2">
-                <Button x:Name="Mic" Click="MicClick" Margin="0,0,5,0"/>
-                <Button x:Name="Speaker" Click="SpeakerClick" Margin="5,0,0,0"/>
+                <Button x:Name="Mic" Click="MicClick" Margin="0,0,3,0"/>
+                <Button x:Name="Speaker" Click="SpeakerClick" Margin="3,0,0,0"/>
             </UniformGrid>
         </StackPanel>
     </Grid>

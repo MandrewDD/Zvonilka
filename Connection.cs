@@ -12,7 +12,15 @@ using System.Threading.Tasks;
 
 namespace Zvonilka;
 
-internal sealed class Connection : IDisposable
+internal interface IVoiceLink : IDisposable
+{
+    string Protocol { get; }
+    void Send(byte[] frame, int length);
+    int Receive(byte[] frame);
+    void Abort();
+}
+
+internal sealed class Connection : IVoiceLink
 {
     private readonly TcpClient socket;
     public readonly SslStream Stream;
@@ -25,13 +33,26 @@ internal sealed class Connection : IDisposable
         Stream = new SslStream(socket.GetStream(), false, validate);
     }
 
-    public static Connection Join(Invitation invite, CancellationToken token, int port = Invitation.Port)
+    public string Protocol => "TCP · TLS";
+
+    public void Send(byte[] frame, int length) => Stream.Write(frame, 0, length);
+
+    public int Receive(byte[] frame)
+    {
+        ReadFully(frame, 2);
+        int size = (frame[0] << 8) | frame[1];
+        if (size > frame.Length) throw new InvalidDataException();
+        ReadFully(frame, size);
+        return size;
+    }
+
+    public static Connection Join(Invitation invite, CancellationToken token, int port = Invitation.Port, int timeoutMs = 10000)
     {
         var client = new TcpClient(invite.Address.AddressFamily);
         try
         {
             using var cancel = token.Register(client.Close);
-            using var timeout = new Timer(_ => client.Close(), null, 10000, Timeout.Infinite);
+            using var timeout = new Timer(_ => client.Close(), null, timeoutMs, Timeout.Infinite);
             client.Connect(invite.Address, port);
             var call = new Connection(client, (_, certificate, _, _) => certificate != null &&
                 Invitation.Fingerprint(certificate.GetRawCertData()).SequenceEqual(invite.Pin));

@@ -18,7 +18,7 @@ internal static class Router
         .Where(Invitation.ValidAddress).Distinct().ToArray();
 
     // Only lease the port while the room is waiting. Never replace an existing rule.
-    public static async Task MapAsync(Action<IPAddress?, string> report, CancellationToken token)
+    public static async Task MapAsync(Action<IPAddress?> report, CancellationToken token)
     {
         var found = new TaskCompletionSource<INatDevice>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Found(object sender, DeviceEventArgs e) => found.TrySetResult(e.Device);
@@ -41,14 +41,14 @@ internal static class Router
             var address = await router.GetExternalIPAsync();
             if (!Invitation.IsPublic(address))
             {
-                report(null, "У роутера нет публичного IPv4. Подключайтесь в одной сети или поменяйтесь ролями.");
+                report(null);
                 return;
             }
 
             try
             {
                 await router.GetSpecificMappingAsync(Protocol.Tcp, Invitation.Port);
-                report(null, "Порт уже настроен. Если он направлен на этот ПК, укажите внешний IP " + address);
+                report(null);
                 return;
             }
             catch (MappingException e) when ((int)e.ErrorCode == 714) { /* NoSuchEntryInArray */ }
@@ -58,7 +58,7 @@ internal static class Router
                 new Mapping(Protocol.Tcp, Invitation.Port, Invitation.Port, 600, "Zvonilka"));
             try
             {
-                report(address, "Роутер открыл TCP-порт 45831. Отправьте приглашение другу в личном сообщении.");
+                report(address);
                 await Task.Delay(Timeout.Infinite, token);
             }
             finally { await router.DeletePortMapAsync(mapping); }
@@ -66,7 +66,7 @@ internal static class Router
         catch (Exception) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            report(null, "UPnP недоступен. Для интернета перенаправьте TCP 45831 на этот ПК и укажите внешний IPv4.");
+            report(null);
         }
     }
 }
