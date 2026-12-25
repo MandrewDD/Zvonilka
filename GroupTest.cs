@@ -5,8 +5,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
-using Concentus;
-using Concentus.Enums;
 
 namespace Zvonilka;
 
@@ -22,7 +20,6 @@ internal static class GroupTest
     internal static async Task Run(bool live)
     {
         if (!live) Relay.GroupOrigin = "";
-        OpusCodecFactory.AttemptToUseNativeLibrary = false;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = limit.Token;
         var rooms = new List<Conference>();
@@ -47,13 +44,14 @@ internal static class GroupTest
                 tasks.Add(Task.Run(() => guest.Run(blocked ? unreachable : o, true, token, null, blocked ? 0 : host.TcpPort, udp, relay, true)));
                 return guest;
             }
+            var joining = System.Diagnostics.Stopwatch.StartNew();
             var tcp = Add("TCP", false, false);
             var datagram = Add("UDP", true, false);
             var extra = Add("", false, live);
             var reconnect = Add("Reconnect", false, live);
             var last = Add("Guest", false, false, live);
             await Until(() => rooms.All(c => c.People.Length == 6), "six participants", token);
-            Console.Error.WriteLine("Routes: " + string.Join(", ", rooms.Skip(1).Select(c => c.Route)));
+            Console.Error.WriteLine($"Routes in {joining.ElapsedMilliseconds} ms: " + string.Join(", ", rooms.Skip(1).Select(c => c.Route)));
             bool turn = TurnRoute.Enabled && !TurnRoute.NoHostForTest;
             if (!tcp.Connected || !datagram.Connected || !extra.Connected || tcp.ViaTurn || datagram.ViaTurn ||
                 new[] { extra, reconnect, last }.Any(c => c.ViaRelay != (live && !turn) || c.ViaTurn != turn ||
@@ -62,9 +60,13 @@ internal static class GroupTest
             var overflow = Add("Limit", false, false);
             await Until(() => overflow.Ended, "full room", token);
             rooms.Remove(overflow); overflow.Dispose();
-            using var codec = OpusCodecFactory.CreateEncoder(Voice.Rate, 1, OpusApplication.OPUS_APPLICATION_VOIP);
-            codec.Bitrate = 32000;
-            codec.Complexity = 5;
+            // Longer than the receive timeout of every voice transport.
+            await Task.Delay(9200, token);
+            if (rooms.Any(c => c.Reconnects != 0 || !c.Connected || c.Received != 0 || c.People.Length != 6))
+                throw new Exception("idle room");
+            Console.Error.WriteLine("OK idle room without audio");
+            using var codec = Silence.CreateEncoder();
+            var silence = new Silence();
             var pcm = Enumerable.Range(0, 960).Select(i => (short)(5500 * Math.Sin(i * .11))).ToArray();
             var buf = new byte[400];
             foreach (var sender in rooms)
@@ -72,7 +74,8 @@ internal static class GroupTest
                 sender.SetMuted(false);
                 for (int i = 0; i < 8; i++)
                 {
-                    sender.SendAudio(buf, codec.Encode(pcm, 960, buf, buf.Length));
+                    int length = silence.Encode(codec, pcm, buf);
+                    if (length > 0) sender.SendAudio(buf, length);
                     await Task.Delay(20, token);
                 }
                 await Until(() => rooms.Where(c => c != sender).All(c => c.People.First(p => p.Id == sender.Me.Id).Audio.BufferedBytes > 0),
@@ -104,10 +107,10 @@ internal static class GroupTest
             var watch = System.Diagnostics.Stopwatch.StartNew();
             for (int i = 0; i < 250; i++)
             {
-                int length = codec.Encode(pcm, 960, buf, buf.Length);
+                int length = silence.Encode(codec, pcm, buf);
                 for (int j = 0; j < rooms.Count; j++)
                 {
-                    rooms[j].SendAudio(buf, length);
+                    if (length > 0) rooms[j].SendAudio(buf, length);
                     mixes[j].Read(output, 0, output.Length);
                     if (output.Any(b => b != 0)) heard[j]++;
                 }

@@ -244,7 +244,7 @@
        <StackPanel><TextBlock Text="Интернет"/><TextBlock Style="{StaticResource Note}" Text="STUN, UPnP и резерв Cloudflare"/></StackPanel>
       </CheckBox>
       <CheckBox x:Name="TurnFirst" Style="{StaticResource Switch}" Height="44">
-       <StackPanel><TextBlock Text="Сначала TURN"/><TextBlock Style="{StaticResource Note}" Text="Для проверки при входе в комнату"/></StackPanel>
+       <StackPanel><TextBlock Text="Сначала TURN"/><TextBlock Style="{StaticResource Note}" Text="По умолчанию маршруты проверяются параллельно"/></StackPanel>
       </CheckBox>
      </StackPanel>
     </ScrollViewer>

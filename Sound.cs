@@ -100,12 +100,33 @@ internal sealed class DeviceChoice
     internal static int Pick(bool mic, string id) => List(mic).FirstOrDefault(d => d.Id == id)?.Number ?? -1;
 }
 
-// Only skip sustained near-digital silence. A steady tone or a soft
-// consonant is not a reason to discard a frame.
+// Stop encoding digital silence after 500 ms. For mic noise use Opus DTX
+// instead of raising the amplitude threshold and losing quiet speech.
 internal sealed class Silence
 {
-    private int silent;
-    internal void Reset() => silent = 0;
+    internal static IOpusEncoder CreateEncoder()
+    {
+        OpusCodecFactory.AttemptToUseNativeLibrary = false;
+        var encoder = OpusCodecFactory.CreateEncoder(Voice.Rate, 1, OpusApplication.OPUS_APPLICATION_VOIP);
+        encoder.Bitrate = 32000;
+        encoder.Complexity = 5;
+        return encoder;
+    }
+    internal int Encode(IOpusEncoder encoder, short[] samples, byte[] opus)
+    {
+        if (!Keep(samples)) return 0;
+        // Opus may classify even a loud, steady tone as noise. Only allow
+        // DTX at low levels and protect the ends of words for another 300 ms.
+        foreach (int sample in samples)
+            if (sample > 128 || sample < -128) { hangover = 16; break; }
+        encoder.UseDTX = hangover == 0;
+        if (hangover > 0) hangover--;
+        int length = encoder.Encode(samples, Voice.Samples, opus, opus.Length);
+        // A one-byte DTX frame has no encoded audio. Don't wrap it in a network packet.
+        return length > 1 ? length : 0;
+    }
+    private int silent, hangover;
+    internal void Reset() => silent = hangover = 0;
     internal bool Keep(short[] samples)
     {
         foreach (int sample in samples)
@@ -205,9 +226,7 @@ internal sealed class Sound : IDisposable
                 badInput = false;
                 if (!testIn)
                 {
-                    OpusCodecFactory.AttemptToUseNativeLibrary = false;
-                    encoder ??= OpusCodecFactory.CreateEncoder(Voice.Rate, 1, OpusApplication.OPUS_APPLICATION_VOIP);
-                    encoder.Bitrate = 32000; encoder.Complexity = 5;
+                    encoder ??= Silence.CreateEncoder();
                 }
                 processor ??= new MicrophoneProcessor();
                 var recorder = new WaveInEvent
@@ -290,9 +309,8 @@ internal sealed class Sound : IDisposable
         if (Blocked || Mute || !preferences.Transmit) return;
         call!.SetMuted(false);
         call.Me.Meter(samples);
-        if (!silence.Keep(samples)) return;
-        int length = encoder!.Encode(samples, Voice.Samples, opus, opus.Length);
-        if (!Blocked && !Mute && preferences.Transmit) call.SendAudio(opus, length);
+        int length = silence.Encode(encoder!, samples, opus);
+        if (length > 0 && !Blocked && !Mute && preferences.Transmit) call.SendAudio(opus, length);
     }
 
     private void CloseInput()

@@ -38,7 +38,7 @@ public partial class App : Application
         }
         if (e.Args.Length == 2 && e.Args[0] == "--updated")
             _ = Updater.CleanupAsync(e.Args[1]);
-        TurnRoute.Enabled = TurnRoute.PilotOpen;
+        TurnRoute.Enabled = true;
         new MainWindow().Show();
     }
 }

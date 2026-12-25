@@ -216,6 +216,23 @@ internal static class SelfTest
         frame[15] = -9;
         Check(silence.Keep(frame));
         for (int i = 0; i < 250; i++) Check(silence.Keep(dry));
+        using var encoder = Silence.CreateEncoder();
+        var opus = new byte[400];
+        var floor = new Random(173);
+        int packets = 0, payload = 0;
+        for (int i = 0; i < 250; i++)
+        {
+            for (int j = 0; j < frame.Length; j++) frame[j] = (short)floor.Next(-30, 31);
+            int length = silence.Encode(encoder, frame, opus);
+            if (length > 0) packets++;
+            payload += length;
+        }
+        Console.Error.WriteLine($"Quiet background: {packets}/250 packets, {payload} Opus bytes");
+        Check(packets < 125);
+        Array.Clear(frame, 0, frame.Length);
+        for (int i = 0; i < 25; i++) silence.Encode(encoder, frame, opus);
+        for (int i = 0; i < 250; i++) Check(silence.Encode(encoder, frame, opus) == 0);
+        for (int i = 0; i < 100; i++) Check(silence.Encode(encoder, dry, opus) > 0);
         var random = new Random(347);
         double before = 0, after = 0;
         for (int i = 0; i < 70; i++)

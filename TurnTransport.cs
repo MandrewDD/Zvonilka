@@ -37,7 +37,7 @@ internal sealed class TurnAccess
         }
         else
         {
-            if (!Enabled || new FileInfo(PassFile).Length != 64) throw new IOException("TURN pilot disabled");
+            if (!Enabled || new FileInfo(PassFile).Length != 64) throw new IOException("TURN host access unavailable");
             pass = File.ReadAllText(PassFile);
             if (!System.Text.RegularExpressions.Regex.IsMatch(pass, @"\A[a-f0-9]{64}\z")) throw new InvalidDataException();
         }

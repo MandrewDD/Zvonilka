@@ -250,7 +250,8 @@ internal static class GroupNetwork
         }
     }
 
-    // TCP connections can race safely: only the chosen link gets a signed greeting.
+    // Only the winner sends the participant greeting. The normal WebSocket is
+    // shared by address exchange and fallback, independently of TURN signalling.
     internal static async Task<IVoiceLink> Connect(Offer offer, bool online, CancellationToken token,
         int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool localTest = false,
         bool preferTls = false, bool skipTurn = false)
@@ -261,65 +262,82 @@ internal static class GroupNetwork
             if (firstChoice != null) return firstChoice;
             skipTurn = true;
         }
-        if (!skipTcp && !relayOnly)
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var stop = race.Token;
+        var attempts = new List<Task<IVoiceLink>>();
+        Task<Relay?>? paired = null;
+        try
         {
-            using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var tasks = offer.Addresses.Select(ip => Task.Run(() => Connection.Join(
-                new Invitation(ip, offer.Tcp.Pin, offer.Tcp.Ticket), race.Token, port, 2000))).ToList();
-            while (tasks.Count > 0)
+            if (!skipTcp && !relayOnly)
+                foreach (var ip in offer.Addresses)
+                    attempts.Add(Task.Run<IVoiceLink>(() => Connection.Join(
+                        new Invitation(ip, offer.Tcp.Pin, offer.Tcp.Ticket), stop, port, 2000), stop));
+
+            if (online)
             {
-                var first = await Task.WhenAny(tasks);
-                tasks.Remove(first);
-                try
-                {
-                    var tcp = await first;
-                    race.Cancel();
-                    foreach (var pending in tasks) _ = Discard(pending);
-                    return tcp;
-                }
+                bool udp = !relayOnly && offer.Udp.Length > 0;
+                paired = Pair(offer, udp || attempts.Count > 0, stop);
+                if (udp)
+                    attempts.Add(DirectUdp(offer, paired, localTest, stop));
+                if (TurnRoute.Enabled && !skipTurn)
+                    attempts.Add(Turn(offer, preferTls, attempts.Count > 0, stop));
+            }
+
+            while (attempts.Count > 0)
+            {
+                var done = await Task.WhenAny(attempts);
+                attempts.Remove(done);
+                try { return await done; }
                 catch (Exception) { token.ThrowIfCancellationRequested(); }
             }
+            if (paired == null) throw new IOException("TCP unavailable");
+            var relay = await paired ?? throw new IOException("Relay unavailable");
+            await relay.Signal(offer.RelayRequest, token);
+            return await relay.Secure(offer, false, token);
         }
-        if (!online) throw new IOException("TCP unavailable");
-        using var punch = !relayOnly && offer.Udp.Length > 0 ? TryPunch() : null;
-        var discovery = punch == null || localTest ? Task.CompletedTask : Discover(punch, token);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var paired = Pair(offer, limit.Token);
-        await discovery;
+        finally
+        {
+            race.Cancel();
+            foreach (var pending in attempts) _ = Discard(pending);
+            // Secure transfers ownership of a successful relay to UdpLink.
+            if (paired != null) _ = Discard(paired);
+        }
+    }
+
+    private static async Task<IVoiceLink> Turn(Offer offer, bool tls, bool direct, CancellationToken token)
+    {
+        // Avoid spending credentials on fast LAN connections.
+        if (direct) await Task.Delay(150, token);
+        return await TurnRoute.TryGuest(offer, tls, token) ?? throw new IOException("TURN unavailable");
+    }
+
+    private static async Task<IVoiceLink> DirectUdp(Offer offer, Task<Relay?> paired, bool localTest, CancellationToken token)
+    {
+        using var punch = TryPunch() ?? throw new IOException("UDP unavailable");
+        if (!localTest) await Discover(punch, token);
         token.ThrowIfCancellationRequested();
-        var udp = punch == null ? null : Task.Run(() => punch.Connect(offer, false, limit.Token));
-        if (udp != null && await Task.WhenAny(udp, paired) == udp && udp.Status == TaskStatus.RanToCompletion)
+        using var probes = CancellationTokenSource.CreateLinkedTokenSource(token);
+        probes.CancelAfter(!localTest && punch.External == null ? 1400 : 3500);
+        var udp = Task.Run(() => punch.Connect(offer, false, probes.Token));
+        if (punch.External != null && await Task.WhenAny(udp, paired) == paired)
         {
-            limit.Cancel();
-            _ = Discard(paired);
-            return await udp;
+            try
+            {
+                var socket = await paired;
+                if (socket != null) await socket.Signal(offer.Reply(punch.External), token);
+            }
+            catch (Exception) { /* Direct UDP can still work without signalling. */ }
         }
-        using var relay = await paired;
-        if (udp != null)
-        {
-            if (relay != null && punch?.External != null)
-                try { await relay.Signal(offer.Reply(punch.External), token); } catch (Exception) { }
-            int probeWindow = !localTest && punch?.External == null && relay != null ? 1400 : 3500;
-            await Task.WhenAny(udp, Task.Delay(probeWindow, token));
-            if (!udp.IsCompleted) limit.Cancel();
-            try { return await udp; } catch (Exception) { token.ThrowIfCancellationRequested(); }
-        }
-        if (TurnRoute.Enabled && !skipTurn)
-        {
-            var turn = await TurnRoute.TryGuest(offer, preferTls, token);
-            if (turn != null) return turn;
-        }
-        if (relay == null) throw new IOException("Relay unavailable");
-        await relay.Signal(offer.RelayRequest, token);
-        return await relay.Secure(offer, false, token);
+        return await udp;
     }
 
     private static async Task Discard<T>(Task<T> task) where T : IDisposable?
     {
         try { (await task)?.Dispose(); } catch (Exception) { }
     }
-    private static async Task<Relay?> Pair(Offer offer, CancellationToken token)
+    private static async Task<Relay?> Pair(Offer offer, bool direct, CancellationToken token)
     {
+        if (direct) await Task.Delay(100, token);
         var socket = await Relay.Open(offer, false, token, group: true);
         if (socket == null) return null;
         try { await socket.WaitPair(false, token); return socket; }

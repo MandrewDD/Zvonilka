@@ -1,4 +1,4 @@
-// Private, time-limited pilot. Only a digest of the local test pass is deployed.
+// Only a digest of the local host pass is deployed. Guests need a fresh room ticket.
 const unavailable = status => new Response(null, {status, headers: {"Cache-Control":"no-store"}});
 const utf8 = new TextEncoder();
 const signData = (room, minute) => utf8.encode("guest/v1/" + room + "/" + minute);
@@ -6,7 +6,6 @@ const signData = (room, minute) => utf8.encode("guest/v1/" + room + "/" + minute
 export default {
   async fetch(req, env) {
     if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/ice") return unavailable(404);
-    if (!(Number(env.END_MS) > Date.now())) return unavailable(410);
     const auth = req.headers.get("Authorization") || "";
     const room = req.headers.get("X-Turn-Room") || "";
     if (!/^zv1-[A-Za-z0-9_-]{43}$/.test(room)) return unavailable(403);
@@ -25,12 +24,12 @@ export default {
       if (!await crypto.subtle.verify("HMAC",mac,proof,signData(room,minute)) &&
           !await crypto.subtle.verify("HMAC",mac,proof,signData(room,minute-1))) return unavailable(403);
     }
-    if (!(await env.ISSUE_LIMIT.limit({key:"pilot"})).success) return unavailable(429);
+    if (!(await env.ISSUE_LIMIT.limit({key:"calls"})).success) return unavailable(429);
     const key = JSON.parse(env.TURN_KEY);
     const res = await fetch("https://rtc.live.cloudflare.com/v1/turn/keys/" +
       encodeURIComponent(key.uid) + "/credentials/generate-ice-servers", {
       method:"POST", redirect:"manual", headers:{"Content-Type":"application/json", Authorization:"Bearer " + key.secret},
-      body:JSON.stringify({ttl:1800})
+      body:JSON.stringify({ttl:43200})
     });
     if (!res.ok) return unavailable(502);
     const servers = (await res.json()).iceServers;

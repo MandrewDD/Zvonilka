@@ -281,7 +281,8 @@ internal sealed class Conference : IDisposable
         while (!token.IsCancellationRequested)
         {
             Announce();
-            await Task.Delay(750, token);
+            // Changes are announced immediately. Keep idle peers alive through packet loss.
+            await Task.Delay(2000, token);
         }
     }
     internal async Task Run(Offer? offer, bool online, CancellationToken token, IPAddress? bind = null,
@@ -304,6 +305,8 @@ internal sealed class Conference : IDisposable
             {
                 try
                 {
+                    // A route can complete TLS but fail during the room greeting.
+                    // Periodically bypass direct routes to avoid picking it forever.
                     using var link = await GroupNetwork.Connect(offer, online, token, port, skipTcp,
                         relayOnly || (online && failures % 3 == 1), testing, preferTls, skipTurn);
                     if (token.IsCancellationRequested) return;
@@ -341,7 +344,7 @@ internal sealed class Conference : IDisposable
                         Status = "Не удалось подключиться. Проверьте сеть и попросите актуальную ссылку.";
                         Ended = true; return;
                     }
-                    Status = Reconnects == 0 ? "Пробуем другой маршрут…" : "Восстанавливаем связь…";
+                    Status = Reconnects == 0 ? "Подключение…" : "Восстанавливаем связь…";
                     failures++;
                     await Task.Delay(Math.Min(4000, failures * 650), token);
                 }
