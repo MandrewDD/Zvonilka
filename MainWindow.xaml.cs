@@ -10,7 +10,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -24,6 +23,7 @@ public partial class MainWindow : Window
     private Offer? offer;
     private Punch? punch;
     private string? reply;
+    private TimeSpan? replyAccepted;
     private AudioCall? call;
     private bool muted, deafened, closing, installing;
     [DllImport("dwmapi.dll")]
@@ -110,6 +110,12 @@ public partial class MainWindow : Window
         {
             var remaining = TimeSpan.FromMinutes(10) - watch.Elapsed;
             Countdown.Text = remaining.ToString(@"mm\:ss");
+            if (replyAccepted is TimeSpan start)
+            {
+                int seconds = 45 - (int)(watch.Elapsed - start).TotalSeconds;
+                Detail.Text = seconds > 0 ? $"Ответ принят. Пробуем подключиться ещё {seconds} с." :
+                    "Нет связи. Попробуйте поменяться ролями или использовать общую VPN.";
+            }
         }
         if (call == null || !Calling.IsVisible) return;
         Duration.Text = watch.Elapsed.ToString(@"hh\:mm\:ss");
@@ -118,29 +124,18 @@ public partial class MainWindow : Window
         Remote.Text = call.PeerMuted ? "У собеседника выключен микрофон" : "Голос собеседника";
     }
 
-    private void CodeChanged(object sender, TextChangedEventArgs e) =>
-        Placeholder.Visibility = Code.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+    private void CopyClick(object sender, RoutedEventArgs e) => CopyInvitation();
 
-    private void CodeKey(object sender, KeyEventArgs e)
+    private void CopyInvitation()
     {
-        if (e.Key == Key.Enter && Home.IsEnabled) JoinClick(sender, e);
-    }
-
-    private void PasteClick(object sender, RoutedEventArgs e)
-    {
-        try { Code.Text = Clipboard.GetText().Trim(); Code.Focus(); }
-        catch { Status.Text = "Буфер обмена занят. Попробуйте Ctrl+V."; }
-    }
-
-    private void CopyClick(object sender, RoutedEventArgs e)
-    {
-        var text = reply ?? offer?.ToString();
+        var text = reply ?? offer?.Link;
         if (text == null) return;
         try
         {
             Clipboard.SetText(text);
-            ((Button)sender).Content = "Скопировано";
-            Status.Text = "Отправьте код собеседнику в личном сообщении.";
+            if (reply == null) Copy.Content = "Скопировать ещё раз";
+            Status.Text = reply == null ? "Ссылка скопирована. Отправьте её другу." :
+                "Ответ скопирован. Отправьте его создателю комнаты.";
         }
         catch { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
     }
@@ -151,7 +146,7 @@ public partial class MainWindow : Window
         try
         {
             punch.SetReply(offer.ReadReply(Clipboard.GetText()));
-            Detail.Text = "Ответ принят. Устанавливаем соединение…";
+            replyAccepted = watch.Elapsed;
             Status.Text = "";
         }
         catch (FormatException) { Status.Text = "Скопируйте ответный код этой комнаты. Он начинается с zvr_"; }
@@ -168,8 +163,9 @@ public partial class MainWindow : Window
 
     private async void JoinClick(object sender, RoutedEventArgs e)
     {
-        try { await StartAsync(Offer.Parse(Code.Text)); }
+        try { await StartAsync(Offer.Parse(Clipboard.GetText())); }
         catch (FormatException ex) { Status.Text = ex.Message; }
+        catch (ExternalException) { Status.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
     }
 
     private async Task<IVoiceLink> HostAsync(CancellationToken token)
@@ -190,8 +186,8 @@ public partial class MainWindow : Window
                 Detail.Text = details;
                 Copy.Content = "Скопировать приглашение";
                 End.Content = "Закрыть комнату";
-                Status.Text = "";
                 Waiting.Visibility = Visibility.Visible;
+                CopyInvitation();
                 watch.Restart();
                 tick.Start();
                 RefreshCall();
@@ -229,7 +225,6 @@ public partial class MainWindow : Window
             Waiting.Visibility = ReplyPanel.Visibility = Visibility.Collapsed;
             Protocol.Text = "На связи  ·  " + link.Protocol;
             current.Token.ThrowIfCancellationRequested();
-            Code.Clear();
             call = new AudioCall();
             AudioButtons();
             Status.Text = "Подключаем микрофон…";
@@ -249,6 +244,7 @@ public partial class MainWindow : Window
             {
                 TimeoutException => ex.Message,
                 NAudio.MmException => "Проверьте микрофон, наушники и доступ к микрофону в Windows.",
+                DllNotFoundException or BadImageFormatException => "Не удалось загрузить шумоподавление. Проверьте сборку приложения.",
                 AuthenticationException => "Не удалось подтвердить приглашение. Попросите новый код.",
                 SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse } when invite == null && call == null => "Порт 45831 занят. Закройте другую комнату.",
                 InvalidOperationException when call == null => ex.Message,
@@ -263,6 +259,7 @@ public partial class MainWindow : Window
             offer = null;
             punch = null;
             reply = null;
+            replyAccepted = null;
             ReplyPanel.Visibility = Visibility.Collapsed;
             call = null;
             tick.Stop();

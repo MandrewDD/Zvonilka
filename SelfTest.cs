@@ -18,6 +18,7 @@ internal static class SelfTest
 
     public static void Run()
     {
+        TestMicrophone();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         using var room = new Room(IPAddress.Loopback, 0);
         var raw = room.Invite(IPAddress.Parse("192.168.1.13")).ToString();
@@ -32,7 +33,11 @@ internal static class SelfTest
         var offer = new Offer(invite, new[] { IPAddress.Parse("10.0.0.3"), IPAddress.Parse("2001:db8::1") },
             new[] { new IPEndPoint(IPAddress.Parse("192.0.2.1"), 50021) });
         Check(Offer.Parse(offer.ToString()).ToString() == offer.ToString());
+        Check(Offer.Parse(" " + offer.Link + "\r\n").Link == offer.Link);
+        Check(Offer.Parse(raw).Legacy);
+        try { Offer.Parse("https://example.com/" + offer.Link); Check(false); } catch (FormatException) { }
         var reply = offer.Reply(offer.Udp[0]);
+        try { Offer.Parse(reply); Check(false); } catch (FormatException) { }
         Check(offer.ReadReply(reply).Equals(offer.Udp[0]));
         try { offer.ReadReply(reply.Substring(0, 10) + "A9" + reply.Substring(12)); Check(false); }
         catch (FormatException) { }
@@ -75,6 +80,35 @@ internal static class SelfTest
         using var cancel = new CancellationTokenSource(100);
         try { waiting.WaitForGuest(cancel.Token); Check(false); }
         catch (Exception) when (cancel.IsCancellationRequested) { }
+    }
+
+    private static void TestMicrophone()
+    {
+        using var processor = new MicrophoneProcessor();
+        var frame = new short[Voice.Samples];
+        var random = new Random(347);
+        double before = 0, after = 0;
+        for (int i = 0; i < 70; i++)
+        {
+            for (int j = 0; j < frame.Length; j++)
+            {
+                frame[j] = (short)random.Next(-900, 901);
+                if (i >= 30) before += frame[j] * frame[j];
+            }
+            processor.Process(frame);
+            if (i >= 30) foreach (var s in frame) after += s * s;
+        }
+        Check(after < before * 0.25);
+        for (int i = 0; i < 8; i++)
+        {
+            for (int j = 0; j < frame.Length; j++) frame[j] = (short)(32767 * Math.Sin(j * Math.PI / 48));
+            processor.Process(frame);
+            Check(frame.All(s => Math.Abs((int)s) <= MicrophoneProcessor.PeakLimit));
+        }
+        processor.Reset();
+        Array.Clear(frame, 0, frame.Length);
+        processor.Process(frame);
+        Check(frame.All(s => s == 0));
     }
 
     private static void TestStun()

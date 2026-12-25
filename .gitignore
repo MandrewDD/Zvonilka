@@ -7,3 +7,5 @@ artifacts/
 *.pfx
 *.log
 FodyWeavers.xsd
+costuraX86/
+costuraX64/

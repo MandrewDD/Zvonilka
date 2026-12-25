@@ -36,6 +36,8 @@ internal sealed class Voice : IDisposable
         connection.Send(outgoing, size + 2);
     }
 
+    public void ResetInput() => encoder.ResetState();
+
     public bool Receive(short[] output)
     {
         int size = connection.Receive(incoming);
@@ -55,9 +57,21 @@ internal sealed class Voice : IDisposable
 internal sealed class AudioCall
 {
     private readonly WaveFormat format = new WaveFormat(Voice.Rate, 16, 1);
-    private readonly BlockingCollection<short[]> queue = new BlockingCollection<short[]>(4);
+    private readonly BlockingCollection<(short[] Samples, int Epoch)> queue = new(4);
     private readonly ConcurrentBag<short[]> pool = new ConcurrentBag<short[]>();
-    public volatile bool Muted, Deafened;
+    // The UI is the only writer. Odd epochs are muted. Never send old queued PCM after unmute.
+    private volatile int epoch;
+    public bool Muted
+    {
+        get => (epoch & 1) != 0;
+        set
+        {
+            if (value == Muted) return;
+            epoch = unchecked(epoch + 1);
+            LocalLevel = 0;
+        }
+    }
+    public volatile bool Deafened;
     public volatile int LocalLevel, RemoteLevel;
     public volatile bool PeerMuted;
     private volatile bool finished;
@@ -71,17 +85,18 @@ internal sealed class AudioCall
 
     private void Record(object sender, WaveInEventArgs data)
     {
-        if (finished || Muted || data.BytesRecorded != Voice.Samples * 2) return;
+        int captured = epoch;
+        if (finished || (captured & 1) != 0 || data.BytesRecorded != Voice.Samples * 2) return;
         if (!pool.TryTake(out var samples)) samples = new short[Voice.Samples];
         Buffer.BlockCopy(data.Buffer, 0, samples, 0, data.BytesRecorded);
-        LocalLevel = Peak(samples);
-        if (!queue.TryAdd(samples)) pool.Add(samples);
+        if (!queue.TryAdd((samples, captured))) pool.Add(samples);
     }
 
     public void Run(IVoiceLink link, CancellationToken token, Action started)
     {
         using var abort = token.Register(link.Abort);
         using var voice = new Voice(link);
+        using var processor = new MicrophoneProcessor();
         using var input = new WaveInEvent
         {
             DeviceNumber = -1, WaveFormat = format, BufferMilliseconds = 20, NumberOfBuffers = 3
@@ -97,14 +112,29 @@ internal sealed class AudioCall
         started();
         var writer = Task.Run(() =>
         {
+            int processed = epoch;
             try
             {
                 while (!finished)
                 {
                     if (queue.TryTake(out var frame, 500))
                     {
-                        if (!Muted) voice.Send(frame);
-                        pool.Add(frame);
+                        if (frame.Epoch == epoch)
+                        {
+                            if (processed != frame.Epoch)
+                            {
+                                processor.Reset();
+                                voice.ResetInput();
+                                processed = frame.Epoch;
+                            }
+                            processor.Process(frame.Samples);
+                            if (frame.Epoch == epoch)
+                            {
+                                LocalLevel = Peak(frame.Samples);
+                                voice.Send(frame.Samples);
+                            }
+                        }
+                        pool.Add(frame.Samples);
                     }
                     else if (!finished) voice.Send(null);
                 }
@@ -129,9 +159,12 @@ internal sealed class AudioCall
         {
             finished = true;
             input.DataAvailable -= Record;
-            input.StopRecording();
-            link.Abort();
-            writer.GetAwaiter().GetResult();
+            try { input.StopRecording(); }
+            finally
+            {
+                link.Abort();
+                writer.GetAwaiter().GetResult();
+            }
         }
     }
 }

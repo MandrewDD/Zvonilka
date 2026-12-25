@@ -13,6 +13,8 @@ namespace Zvonilka;
 // The optional return message is authenticated with the secret from this room.
 internal sealed class Offer
 {
+    private const string Prefix = "zvonilka://join/";
+    public string Link => Prefix + ToString();
     public readonly Invitation Tcp;
     public readonly IPAddress[] Addresses;
     public readonly IPEndPoint[] Udp;
@@ -71,6 +73,8 @@ internal sealed class Offer
     public static Offer Parse(string text)
     {
         text = text.Trim();
+        if (text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+            text = text.Substring(Prefix.Length);
         try
         {
             if (text.StartsWith("zv1_", StringComparison.Ordinal))
@@ -101,7 +105,7 @@ internal sealed class Offer
         }
         catch (Exception e) when (e is ArgumentException or IOException or FormatException)
         {
-            throw new FormatException("Вставьте полное приглашение из Звонилки.");
+            throw new FormatException("Скопируйте приглашение из чата и нажмите «Войти».");
         }
     }
 

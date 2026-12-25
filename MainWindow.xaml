@@ -1,7 +1,7 @@
 <Window x:Class="Zvonilka.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Звонилка" Width="410" Height="420" MinWidth="364" MinHeight="355"
+        Title="Звонилка" Width="410" Height="392" MinWidth="364" MinHeight="355"
         WindowStartupLocation="CenterScreen" Background="#141618" Foreground="#F2F4F6"
         Icon="app.ico" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
     <Window.Resources>
@@ -66,14 +66,9 @@
             <StackPanel VerticalAlignment="Center">
                 <StackPanel x:Name="Home">
                     <Button Content="Создать комнату" Background="{StaticResource Action}" Foreground="#0D211B" FontWeight="SemiBold" Click="HostClick"/>
-                    <DockPanel Margin="0,16,0,6">
-                        <Button DockPanel.Dock="Right" Content="Вставить" Click="PasteClick"/>
-                        <Grid>
-                            <TextBox x:Name="Code" TextChanged="CodeChanged" KeyDown="CodeKey" MaxLength="256" AutomationProperties.Name="Код приглашения"/>
-                            <TextBlock x:Name="Placeholder" Text="Код приглашения" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Style="{StaticResource Hint}"/>
-                        </Grid>
-                    </DockPanel>
-                    <Button x:Name="Join" Click="JoinClick" Content="Подключиться"/>
+                    <Button x:Name="Join" Click="JoinClick" Content="Войти" Margin="0,8,0,0"
+                            ToolTip="Войти по приглашению из буфера обмена"/>
+                    <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0" Text="Для входа скопируйте приглашение из чата."/>
                     <Button x:Name="NetworkToggle" Content="+  Сеть" Click="NetworkClick" Background="Transparent"
                             Foreground="{StaticResource Muted}" Margin="0,8,0,0" HorizontalAlignment="Left" Padding="0,4" FontSize="13"/>
                         <StackPanel x:Name="Network" Visibility="Collapsed" Margin="0,8,0,0">

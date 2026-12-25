@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Prefer32Bit>false</Prefer32Bit>
@@ -23,5 +23,11 @@
     <PackageReference Include="Costura.Fody" Version="6.2.0" PrivateAssets="all" />
     <Resource Include="app.ico" />
     <EmbeddedResource Include="THIRD-PARTY-NOTICES.txt" />
+    <EmbeddedResource Include="costuraX86\zvrn.dll" LogicalName="costura_win_x86.zvrn.dll" />
+    <EmbeddedResource Include="costuraX64\zvrn.dll" LogicalName="costura_win_x64.zvrn.dll" />
   </ItemGroup>
+  <Target Name="CheckRNNoise" BeforeTargets="PrepareForBuild"
+          Condition="!Exists('costuraX86\zvrn.dll') Or !Exists('costuraX64\zvrn.dll')">
+    <Error Text="Run Build-RNNoise.ps1 from PowerShell to build the embedded RNNoise libraries." />
+  </Target>
 </Project>
