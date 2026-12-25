@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+artifacts/
+*.user
+*.suo
+*.pfx
+*.log
+FodyWeavers.xsd
