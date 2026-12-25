@@ -243,6 +243,9 @@
       <CheckBox x:Name="Internet" Click="OptionClick" Style="{StaticResource Switch}" Height="44" ToolTip="Отключите для прямых звонков только по TCP в своей сети.">
        <StackPanel><TextBlock Text="Интернет"/><TextBlock Style="{StaticResource Note}" Text="STUN, UPnP и резерв Cloudflare"/></StackPanel>
       </CheckBox>
+      <CheckBox x:Name="TurnFirst" Style="{StaticResource Switch}" Height="44">
+       <StackPanel><TextBlock Text="Сначала TURN"/><TextBlock Style="{StaticResource Note}" Text="Для проверки при входе в комнату"/></StackPanel>
+      </CheckBox>
      </StackPanel>
     </ScrollViewer>
     <TextBlock x:Name="DeviceHint" Grid.Row="1" Style="{StaticResource Note}" Margin="0,2,0,6" Visibility="Collapsed"/>

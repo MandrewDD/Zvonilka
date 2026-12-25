@@ -25,7 +25,7 @@ internal sealed class Relay : DatagramTransport, IDisposable
 
     internal static string GroupOrigin = Environment.GetEnvironmentVariable("ZVONILKA_GROUPS") ??
         "wss://zvonilka-groups.moseenkowam.workers.dev";
-    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false, bool group = false)
+    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false, bool group = false, bool turn = false)
     {
         if (!Uri.TryCreate(group ? GroupOrigin : Origin, UriKind.Absolute, out var origin) ||
             !(origin.Scheme == "wss" || (origin.Scheme == "ws" && origin.IsLoopback)) ||
@@ -34,14 +34,15 @@ internal sealed class Relay : DatagramTransport, IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(4800);
         var url = new Uri(origin, host ? "/v1/host" : "/v1/guest");
+        string channel = turn ? offer.TurnRoomId : offer.RoomId;
         try
         {
-            try { return await Connect(url, offer.RoomId, timeout.Token).ConfigureAwait(false); }
+            try { return await Connect(url, channel, timeout.Token).ConfigureAwait(false); }
             catch (WebSocketException ex) when (Status(ex) is 404 or >= 500)
             {
                 // An edge may briefly return an error while a new deployment propagates.
                 await Task.Delay(450, timeout.Token).ConfigureAwait(false);
-                return await Connect(url, offer.RoomId, timeout.Token).ConfigureAwait(false);
+                return await Connect(url, channel, timeout.Token).ConfigureAwait(false);
             }
         }
         catch (Exception) when (!diagnostic) { return null; }
@@ -111,14 +112,19 @@ internal sealed class Relay : DatagramTransport, IDisposable
         }
     }
 
+    internal async Task<string> ReadSignal(CancellationToken token)
+    {
+        var signal = await ReadMessage(token).ConfigureAwait(false);
+        if (signal.Kind != WebSocketMessageType.Text || signal.Size > 100) throw new InvalidDataException();
+        return Encoding.ASCII.GetString(readBuffer, 0, signal.Size);
+    }
+
     public async Task<IVoiceLink> Listen(Offer offer, Punch? punch, CancellationToken token, Action<System.Net.IPEndPoint>? probe = null)
     {
         using var abort = token.Register(Close);
         while (true)
         {
-            var signal = await ReadMessage(token).ConfigureAwait(false);
-            if (signal.Kind != WebSocketMessageType.Text || signal.Size > 100) throw new InvalidDataException();
-            var text = Encoding.ASCII.GetString(readBuffer, 0, signal.Size);
+            var text = await ReadSignal(token).ConfigureAwait(false);
             if (text == offer.RelayRequest) return await Secure(offer, true, token).ConfigureAwait(false);
             var ep = offer.ReadReply(text);
             punch?.SetReply(ep);

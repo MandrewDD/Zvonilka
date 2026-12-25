@@ -141,5 +141,7 @@ internal sealed class Offer
     public byte[] MediaKey() => Tag(new byte[] { 0x5a, 0x56, 2, 2 });
     // Never send the invitation or the key used to authenticate the audio to the rendezvous service.
     public string RoomId => "zv1-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, 3 }));
+    public string TurnRoomId => "zv1-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, 5 }));
+    public string TurnRequest(bool tls) => "relay-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, tls ? (byte)7 : (byte)6 }));
     public string RelayRequest => "relay-" + Encode(Tag(new byte[] { 0x5a, 0x56, 2, 4 }));
 }

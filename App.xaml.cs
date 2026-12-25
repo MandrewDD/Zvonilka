@@ -12,14 +12,20 @@ public partial class App : Application
         // socket completions, cancellation and audio on low-core machines.
         System.Threading.ThreadPool.GetMinThreads(out int workers, out int io);
         System.Threading.ThreadPool.SetMinThreads(Math.Max(workers, 16), io);
-        if (e.Args.Length == 1 && e.Args[0] is "--self-test" or "--relay-test" or "--group-test" or "--group-live-test")
+        if (e.Args.Length == 1 && e.Args[0] is "--self-test" or "--relay-test" or "--group-test" or "--group-live-test"
+            or "--group-turn-test" or "--group-turn-tls-test" or "--group-fallback-test")
         {
             try
             {
                 if (e.Args[0] == "--relay-test")
                     System.Threading.Tasks.Task.Run(SelfTest.VerifyRelay).GetAwaiter().GetResult();
                 else if (e.Args[0].StartsWith("--group-"))
-                    System.Threading.Tasks.Task.Run(() => GroupTest.Run(e.Args[0] == "--group-live-test")).GetAwaiter().GetResult();
+                {
+                    TurnRoute.ForceTls = e.Args[0] == "--group-turn-tls-test";
+                    TurnRoute.NoHostForTest = e.Args[0] == "--group-fallback-test";
+                    TurnRoute.Enabled = TurnRoute.ForceTls || TurnRoute.NoHostForTest || e.Args[0] == "--group-turn-test";
+                    System.Threading.Tasks.Task.Run(() => GroupTest.Run(e.Args[0] != "--group-test")).GetAwaiter().GetResult();
+                }
                 else SelfTest.Run();
                 Shutdown(0);
             }
@@ -32,6 +38,7 @@ public partial class App : Application
         }
         if (e.Args.Length == 2 && e.Args[0] == "--updated")
             _ = Updater.CleanupAsync(e.Args[1]);
+        TurnRoute.Enabled = true;
         new MainWindow().Show();
     }
 }

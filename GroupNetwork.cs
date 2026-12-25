@@ -165,6 +165,7 @@ internal static class GroupNetwork
         {
             _ = Standby(call, offer, hub, Accept, token);
             _ = Standby(call, offer, hub, Accept, token);
+            if (TurnRoute.CanHost) _ = Standby(call, offer, hub, Accept, token, turn: true);
         }
         call.Invite = offer;
         call.Status = "";
@@ -202,7 +203,7 @@ internal static class GroupNetwork
         catch (SocketException) { token.ThrowIfCancellationRequested(); }
     }
 
-    private static async Task Standby(Conference call, Offer offer, UdpHub? hub, Action<IVoiceLink> accept, CancellationToken token)
+    private static async Task Standby(Conference call, Offer offer, UdpHub? hub, Action<IVoiceLink> accept, CancellationToken token, bool turn = false)
     {
         int pause = 500;
         while (!token.IsCancellationRequested)
@@ -210,10 +211,10 @@ internal static class GroupNetwork
             Relay? socket = null;
             try
             {
-                socket = await Relay.Open(offer, true, token, group: true) ?? throw new IOException();
-                Interlocked.Increment(ref call.Waiting);
+                socket = await Relay.Open(offer, true, token, group: true, turn: turn) ?? throw new IOException();
+                if (!turn) Interlocked.Increment(ref call.Waiting);
                 try { await socket.WaitPair(true, token); }
-                finally { Interlocked.Decrement(ref call.Waiting); }
+                finally { if (!turn) Interlocked.Decrement(ref call.Waiting); }
                 _ = Handle(socket);
                 socket = null;
                 pause = 500;
@@ -236,7 +237,8 @@ internal static class GroupNetwork
                 try
                 {
                     Action<IPEndPoint>? probe = hub == null ? null : hub.Probe;
-                    accept(await pair.Listen(offer, null, limit.Token, probe));
+                    if (turn) accept(await TurnRoute.Negotiate(pair, offer, true, false, limit.Token));
+                    else accept(await pair.Listen(offer, null, limit.Token, probe));
                 }
                 catch (Exception) { }
             }
@@ -245,8 +247,15 @@ internal static class GroupNetwork
 
     // TCP connections can race safely: only the chosen link gets a signed greeting.
     internal static async Task<IVoiceLink> Connect(Offer offer, bool online, CancellationToken token,
-        int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool localTest = false)
+        int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool localTest = false,
+        bool preferTls = false, bool skipTurn = false)
     {
+        if (online && TurnRoute.Enabled && !skipTurn && TurnRoute.PreferTurn)
+        {
+            var firstChoice = await TurnRoute.TryGuest(offer, preferTls, token);
+            if (firstChoice != null) return firstChoice;
+            skipTurn = true;
+        }
         if (!skipTcp && !relayOnly)
         {
             using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -289,6 +298,11 @@ internal static class GroupNetwork
             await Task.WhenAny(udp, Task.Delay(probeWindow, token));
             if (!udp.IsCompleted) limit.Cancel();
             try { return await udp; } catch (Exception) { token.ThrowIfCancellationRequested(); }
+        }
+        if (TurnRoute.Enabled && !skipTurn)
+        {
+            var turn = await TurnRoute.TryGuest(offer, preferTls, token);
+            if (turn != null) return turn;
         }
         if (relay == null) throw new IOException("Relay unavailable");
         await relay.Signal(offer.RelayRequest, token);

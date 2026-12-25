@@ -53,9 +53,12 @@ internal static class GroupTest
             var reconnect = Add("Reconnect", false, live);
             var last = Add("Guest", false, false, live);
             await Until(() => rooms.All(c => c.People.Length == 6), "six participants", token);
-            if (!tcp.Connected || !datagram.Connected || !extra.Connected || extra.ViaRelay != live || last.ViaRelay != live ||
-                extra.Me.Name != "Ноу нейм" || rooms.Any(c => c.HostName != "Host")) throw new Exception("wrong paths");
             Console.Error.WriteLine("Routes: " + string.Join(", ", rooms.Skip(1).Select(c => c.Route)));
+            bool turn = TurnRoute.Enabled && !TurnRoute.NoHostForTest;
+            if (!tcp.Connected || !datagram.Connected || !extra.Connected || tcp.ViaTurn || datagram.ViaTurn ||
+                new[] { extra, reconnect, last }.Any(c => c.ViaRelay != (live && !turn) || c.ViaTurn != turn ||
+                    (TurnRoute.ForceTls && !c.Route.StartsWith("TURN TLS", StringComparison.Ordinal))) ||
+                extra.Me.Name != "Ноу нейм" || rooms.Any(c => c.HostName != "Host")) throw new Exception("wrong paths");
             var overflow = Add("Limit", false, false);
             await Until(() => overflow.Ended, "full room", token);
             rooms.Remove(overflow); overflow.Dispose();
@@ -112,6 +115,7 @@ internal static class GroupTest
                 if (delay > 0) await Task.Delay(delay, token);
             }
             Console.Error.WriteLine("Active mixed frames: " + string.Join(", ", heard));
+            Console.Error.WriteLine("Reconnect counts: " + string.Join(", ", rooms.Select(c => c.Reconnects)));
             if (rooms.Any(c => c.Reconnects != 0 || !c.Connected) || heard.Any(n => n < 150)) throw new Exception("simultaneous speech");
             if (rooms.Any(c => c.Encoded < 250 || c.Received < 150 || c.OutputSignal == 0))
                 throw new Exception("audio counters");

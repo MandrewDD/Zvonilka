@@ -59,7 +59,7 @@ public partial class MainWindow : Window
         Gain.IsChecked = options.Gain;
         Internet.IsChecked = options.Internet;
         Hotkey.Content = options.KeyName;
-        Build.Content = "v" + Updater.Current;
+        Build.Content = "v0.5.2-turn.1";
         StateChanged += (_, _) =>
         {
             Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
@@ -124,6 +124,7 @@ public partial class MainWindow : Window
         Calling.Visibility = Show(!settings && session != null);
         Settings.Visibility = Show(settings);
         Internet.IsEnabled = session == null;
+        TurnFirst.IsEnabled = session == null && options.Internet;
     }
     private void SettingsClick(object sender, RoutedEventArgs e)
     {
@@ -168,6 +169,7 @@ public partial class MainWindow : Window
         options.Filters = Filters.IsChecked == true;
         options.Gain = Gain.IsChecked == true;
         options.Internet = Internet.IsChecked == true;
+        TurnFirst.IsEnabled = session == null && options.Internet;
         SaveOptions();
     }
     private void HotkeyClick(object sender, RoutedEventArgs e)
@@ -277,7 +279,7 @@ public partial class MainWindow : Window
         {
             Level.Value = test == 1 ? sound.Level : 0;
             DeviceHint.Text = sound.Warning.Length > 0 ? sound.Warning : test == 1 ? "Говорите в микрофон. Индикатор показывает громкость." :
-                test == 2 ? "Воспроизводится тестовый сигнал." : call?.HasListeners == true ? call.AudioStats : "";
+                test == 2 ? "Воспроизводится тестовый сигнал." : call?.HasListeners == true ? call.Routes + "\n" + call.AudioStats : "";
             DeviceHint.Visibility = Show(DeviceHint.Text.Length != 0);
         }
         var c = call;
@@ -304,12 +306,13 @@ public partial class MainWindow : Window
         WaitNote.Text = people.Length > 1 ? "" : c.Hosting && c.Invite != null ? "Ждём участников…" : "";
         Duration.Text = clock.Elapsed.ToString(@"hh\:mm\:ss");
         string condition = c.Status.Length > 0 ? c.Status :
+            c.HasListeners && c.ViaTurn ? "На связи · TURN" :
             c.Hosting && options.Internet && c.Waiting == 0 && clock.Elapsed.TotalSeconds > 8 ? "Прямой вход · проверяем резерв" :
             people.Length > 1 ? "На связи" : "Комната открыта";
         CallStatus.Text = leaving ? "Выходим…" : DateTime.UtcNow < noticeUntil ? notice :
             sound.Warning.Length > 0 ? sound.Warning : condition;
         CallStatus.ToolTip = c.HasListeners
-            ? (c.ViaRelay ? "Есть подключение через Cloudflare" : "Прямое подключение") + "\n" + c.AudioStats
+            ? c.Routes + "\n" + c.AudioStats
             : c.Waiting > 0 ? "Резерв Cloudflare доступен" : condition;
         Signal.Opacity = c.Connected && c.Invite != null ? 1 : .35;
         AudioButtons(c);
@@ -326,6 +329,7 @@ public partial class MainWindow : Window
         if (session != null) return;
         SaveOptions();
         using var current = new CancellationTokenSource();
+        TurnRoute.PreferTurn = options.Internet && TurnFirst.IsChecked == true;
         session = current;
         using var active = new Conference(options.Name, offer == null);
         call = active;

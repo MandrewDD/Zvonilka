@@ -221,6 +221,8 @@ internal sealed class Conference : IDisposable
         $"Выход с сигналом: {OutputSignal} · переподключений: {Reconnects}";
     internal bool HasListeners => Connected && links.Length > 0;
     internal bool ViaRelay => links.Any(p => p.Protocol.StartsWith("Cloudflare", StringComparison.Ordinal));
+    internal bool ViaTurn => links.Any(p => p.Protocol.StartsWith("TURN ", StringComparison.Ordinal));
+    internal string Routes => string.Join(", ", links.Select(p => p.Protocol).Distinct());
     internal string Route => links.FirstOrDefault()?.Protocol ?? "offline";
     private bool disposed;
     private int handshakes;
@@ -297,12 +299,13 @@ internal sealed class Conference : IDisposable
             Invite = offer;
             var offline = Stopwatch.StartNew();
             int failures = 0;
+            bool preferTls = false, skipTurn = false;
             while (!token.IsCancellationRequested && !Ended)
             {
                 try
                 {
                     using var link = await GroupNetwork.Connect(offer, online, token, port, skipTcp,
-                        relayOnly || (online && failures % 3 == 1), testing);
+                        relayOnly || (online && failures % 3 == 1), testing, preferTls, skipTurn);
                     if (token.IsCancellationRequested) return;
                     using var abort = token.Register(link.Abort);
                     byte[] challenge = Guid.NewGuid().ToByteArray();
@@ -319,14 +322,18 @@ internal sealed class Conference : IDisposable
                     Announce();
                     pipe.Run((b, o, n) => Handle(pipe, b, o, n), token);
                 }
-                catch (Exception) when (!token.IsCancellationRequested && !Ended)
+                catch (Exception error) when (!token.IsCancellationRequested && !Ended)
                 {
+                    if (testing) Console.Error.WriteLine($"Guest {Me.Name} {Route} failed: {error.GetType().Name} ({error.InnerException?.GetType().Name})");
                     if (Connected)
                     {
                         offline.Restart();
                         Reconnects++;
+                        preferTls = Route.StartsWith("TURN UDP", StringComparison.Ordinal);
+                        skipTurn = Route.StartsWith("TURN TLS", StringComparison.Ordinal);
                         failures = 0;
                     }
+                    else { skipTurn = false; preferTls = false; }
                     Connected = false;
                     links = Array.Empty<PeerPipe>();
                     if (offline.Elapsed.TotalSeconds > 55)
