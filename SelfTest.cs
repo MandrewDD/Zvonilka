@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Threading;
@@ -64,6 +65,7 @@ internal static class SelfTest
 
     public static void Run()
     {
+        Task.Run(CheckUpdates).GetAwaiter().GetResult();
         TestMicrophone();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         using var room = new Room(IPAddress.Loopback, 0);
@@ -128,6 +130,40 @@ internal static class SelfTest
         using var cancel = new CancellationTokenSource(100);
         try { waiting.WaitForGuest(cancel.Token); Check(false); }
         catch (Exception) when (cancel.IsCancellationRequested) { }
+    }
+
+    private sealed class UpdateServer : HttpMessageHandler
+    {
+        internal int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests++;
+            if (Requests == 1)
+            {
+                Check(request.RequestUri.Host == "api.github.com");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            }
+            Check(request.RequestUri.AbsoluteUri == $"https://github.com/{Updater.Repository}/releases/latest/download/update.json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"tag_name\":\"v0.5.2\",\"assets\":[{\"name\":\"Zvonilka.exe\",\"size\":100,\"digest\":\"sha256:" +
+                    new string('b', 64) + "\"}]}")
+            });
+        }
+    }
+
+    private static async Task CheckUpdates()
+    {
+        var server = new UpdateServer();
+        using var client = new HttpClient(server);
+        var release = await Updater.CheckAsync(client);
+        Check(server.Requests == 2 && release.Version == new Version(0, 5, 2));
+        foreach (var broken in new[] { "{}", "{\"tag_name\":\"v0.5.2\",\"assets\":[]}",
+            "{\"tag_name\":\"v0.5.2\",\"assets\":[{\"name\":\"Zvonilka.exe\",\"size\":100,\"digest\":\"sha256:" + new string('x',64) + "\"}]}" })
+        {
+            try { Updater.ParseRelease(System.Text.Encoding.UTF8.GetBytes(broken)); Check(false); }
+            catch (InvalidDataException) { }
+        }
     }
 
     private static void TestMicrophone()

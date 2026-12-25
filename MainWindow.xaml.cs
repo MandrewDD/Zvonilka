@@ -59,7 +59,8 @@ public partial class MainWindow : Window
         Gain.IsChecked = options.Gain;
         Internet.IsChecked = options.Internet;
         Hotkey.Content = options.KeyName;
-        Build.Content = "v0.5.2-turn.1";
+        Build.Content = "v" + Updater.Current;
+        TurnFirst.Visibility = Show(TurnRoute.Enabled);
         StateChanged += (_, _) =>
         {
             Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
@@ -403,6 +404,9 @@ public partial class MainWindow : Window
             Status.Text = ex switch
             {
                 InvalidDataException => "Файл не прошёл проверку. Установка отменена.",
+                System.Net.Http.HttpRequestException => "GitHub недоступен. Повторите проверку позже.",
+                TaskCanceledException => "GitHub не ответил вовремя. Повторите проверку.",
+                System.Runtime.Serialization.SerializationException => "Не удалось прочитать сведения о версии на GitHub.",
                 UnauthorizedAccessException or IOException => "Нет доступа к файлу. Перенесите Звонилку в доступную для записи папку.",
                 _ => "Не удалось обновить приложение. Проверьте доступ к GitHub и повторите позже."
             };

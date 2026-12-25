@@ -11,13 +11,15 @@ namespace Zvonilka;
 internal static class TurnRoute
 {
     internal static bool Enabled;
+    internal static bool PilotOpen => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < 1798314044101L;
     internal static bool PreferTurn;
     internal static bool ForceTls;
     internal static bool NoHostForTest;
-    internal static bool CanHost => Enabled && !NoHostForTest && TurnAccess.Enabled;
+    internal static bool CanHost => Enabled && PilotOpen && !NoHostForTest && TurnAccess.Enabled;
 
     internal static async Task<IVoiceLink?> TryGuest(Offer offer, bool tls, CancellationToken token)
     {
+        if (!PilotOpen) return null;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {

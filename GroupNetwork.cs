@@ -165,7 +165,12 @@ internal static class GroupNetwork
         {
             _ = Standby(call, offer, hub, Accept, token);
             _ = Standby(call, offer, hub, Accept, token);
-            if (TurnRoute.CanHost) _ = Standby(call, offer, hub, Accept, token, turn: true);
+            if (TurnRoute.CanHost)
+            {
+                // Accept a burst of guests without waiting for a new WebSocket per join.
+                _ = Standby(call, offer, hub, Accept, token, turn: true);
+                _ = Standby(call, offer, hub, Accept, token, turn: true);
+            }
         }
         call.Invite = offer;
         call.Status = "";

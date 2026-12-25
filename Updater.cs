@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Zvonilka;
@@ -39,14 +40,40 @@ internal static class Updater
         public Version Version = new Version();
     }
 
-    public static async Task<Asset> LatestAsync()
+    public static Task<Asset> LatestAsync() => CheckAsync(Client);
+
+    internal static async Task<Asset> CheckAsync(HttpClient client)
     {
-        var data = await Client.GetByteArrayAsync($"https://api.github.com/repos/{Repository}/releases/latest");
+        // The API allowance can be shared with other users of the same VPN exit.
+        // A small release asset offers the same fields without an API request.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        byte[] data;
+        try
+        {
+            using var response = await client.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest", timeout.Token);
+            response.EnsureSuccessStatusCode();
+            data = await response.Content.ReadAsByteArrayAsync();
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            data = await client.GetByteArrayAsync($"https://github.com/{Repository}/releases/latest/download/update.json");
+        }
+        return ParseRelease(data);
+    }
+
+    internal static Asset ParseRelease(byte[] data)
+    {
         using var json = new MemoryStream(data);
-        var release = (Release)new DataContractJsonSerializer(typeof(Release)).ReadObject(json);
-        var asset = release.Assets.Single(a => a.Name == "Zvonilka.exe");
-        asset.Version = Version.Parse(release.Tag.TrimStart('v'));
-        if (release.Tag != "v" + asset.Version.ToString(3) || asset.Digest?.Length != 71 ||
+        var release = (Release?)new DataContractJsonSerializer(typeof(Release)).ReadObject(json);
+        if (release?.Tag == null || release.Assets == null ||
+            !Version.TryParse(release.Tag.TrimStart('v'), out var version) || version.Build < 0 ||
+            release.Tag != "v" + version.ToString(3)) throw new InvalidDataException();
+        var matching = release.Assets.Where(a => a?.Name == "Zvonilka.exe").ToArray();
+        if (matching.Length != 1) throw new InvalidDataException();
+        var asset = matching[0];
+        asset.Version = version;
+        if (asset.Digest?.Length != 71 || !asset.Digest.StartsWith("sha256:", StringComparison.Ordinal) ||
+            !asset.Digest.Skip(7).All(Uri.IsHexDigit) ||
             asset.Size <= 0 || asset.Size > Client.MaxResponseContentBufferSize)
             throw new InvalidDataException();
         return asset;
