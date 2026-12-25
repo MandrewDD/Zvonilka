@@ -23,6 +23,7 @@ internal sealed class Preferences
     [DataMember] public bool Radio;
     [DataMember] public int KeyCode = 0xC0;
     [DataMember] public bool Internet = true;
+    [DataMember] public bool AllowForwarding;
     private static string FileName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zvonilka", "settings.json");
 
     public static Preferences Load()
@@ -292,11 +293,15 @@ internal sealed class Sound : IDisposable
             encoder?.ResetState();
             transmitting = true;
         }
+        bool clipped = false;
         if (!testingInput)
         {
             Interlocked.Increment(ref call!.Captured);
+            int peak = 0;
             foreach (int sample in samples)
-                if (Math.Abs(sample) > 180) { Interlocked.Increment(ref call.InputSignal); break; }
+                peak = Math.Max(peak, Math.Abs(sample));
+            if (peak > 180) Interlocked.Increment(ref call.InputSignal);
+            clipped = peak >= short.MaxValue;
         }
         processor!.Process(samples, filter, gain);
         if (testingInput)
@@ -308,7 +313,7 @@ internal sealed class Sound : IDisposable
         }
         if (Blocked || Mute || !preferences.Transmit) return;
         call!.SetMuted(false);
-        call.Me.Meter(samples);
+        call.Me.Meter.Update(samples, Environment.TickCount, clipped);
         int length = silence.Encode(encoder!, samples, opus);
         if (length > 0 && !Blocked && !Mute && preferences.Transmit) call.SendAudio(opus, length);
     }

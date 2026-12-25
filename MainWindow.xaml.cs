@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly Preferences options = Preferences.Load();
     private readonly Sound sound;
     private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(90) };
+    private readonly DispatcherTimer meterTick = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private readonly Stopwatch clock = new();
     private CancellationTokenSource? session;
     private Conference? call;
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
     private DateTime testEnd, noticeUntil;
     private string notice = "";
     private Participant[]? shown;
+    private Guid[] shownParents = Array.Empty<Guid>();
     private readonly List<Action> indicators = new();
 
     [DllImport("dwmapi.dll")]
@@ -58,6 +60,7 @@ public partial class MainWindow : Window
         Filters.IsChecked = options.Filters;
         Gain.IsChecked = options.Gain;
         Internet.IsChecked = options.Internet;
+        Forward.IsChecked = options.AllowForwarding;
         Hotkey.Content = options.KeyName;
         Build.Content = "v" + Updater.Current;
         TurnFirst.Visibility = Show(TurnRoute.Enabled);
@@ -67,6 +70,11 @@ public partial class MainWindow : Window
             MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         };
         tick.Tick += (_, _) => Refresh();
+        meterTick.Tick += (_, _) =>
+        {
+            if (!settings && WindowState != WindowState.Minimized)
+                foreach (var refresh in indicators) refresh();
+        };
         Deactivated += (_, _) => { if (capturing) CancelKey(); };
         Closing += (_, e) =>
         {
@@ -125,6 +133,7 @@ public partial class MainWindow : Window
         Calling.Visibility = Show(!settings && session != null);
         Settings.Visibility = Show(settings);
         Internet.IsEnabled = session == null;
+        Forward.IsEnabled = session == null && options.Internet;
         TurnFirst.IsEnabled = session == null && options.Internet;
     }
     private void SettingsClick(object sender, RoutedEventArgs e)
@@ -170,6 +179,8 @@ public partial class MainWindow : Window
         options.Filters = Filters.IsChecked == true;
         options.Gain = Gain.IsChecked == true;
         options.Internet = Internet.IsChecked == true;
+        options.AllowForwarding = Forward.IsChecked == true;
+        Forward.IsEnabled = session == null && options.Internet;
         TurnFirst.IsEnabled = session == null && options.Internet;
         SaveOptions();
     }
@@ -295,19 +306,37 @@ public partial class MainWindow : Window
         RoomName.Text = c.HostName.Length == 0 ? "Вход в комнату…" : c.HostName + " Room";
         if (DateTime.UtcNow >= noticeUntil) CopyLabel.Text = "Ссылка";
         var people = c.People;
-        if (shown != people)
+        bool rebuild = shown != people;
+        for (int i = 0; !rebuild && i < people.Length; i++)
+            rebuild = shownParents[i] != people[i].Channel.Via;
+        if (rebuild)
         {
             Members.Children.Clear();
             indicators.Clear();
-            foreach (var person in people.OrderByDescending(p => p == c.Me))
-                Members.Children.Add(MakeMember(person, person == c.Me, Array.IndexOf(people, person)));
+            shownParents = people.Select(p => p.Channel.Via).ToArray();
+            var added = new bool[people.Length];
+            void Add(int slot)
+            {
+                if (added[slot]) return;
+                added[slot] = true;
+                var person = people[slot];
+                Members.Children.Add(MakeMember(person, person == c.Me, slot));
+            }
+            for (int i = 0; i < people.Length; i++)
+            {
+                if (shownParents[i] != Guid.Empty) continue;
+                Add(i);
+                for (int j = 0; j < people.Length; j++)
+                    if (shownParents[j] == people[i].Id) Add(j);
+            }
+            for (int i = 0; i < people.Length; i++) Add(i);
+            foreach (var refresh in indicators) refresh();
             shown = people;
         }
-        foreach (var refresh in indicators) refresh();
         WaitNote.Text = people.Length > 1 ? "" : c.Hosting && c.Invite != null ? "Ждём участников…" : "";
-        Duration.Text = clock.Elapsed.ToString(@"hh\:mm\:ss");
+        Duration.Text = c.Elapsed.ToString(@"hh\:mm\:ss");
         string condition = c.Status.Length > 0 ? c.Status :
-            c.HasListeners && c.ViaTurn ? "На связи · TURN" :
+            !c.Hosting && c.HasListeners && c.Me.Channel != RouteInfo.Unknown ? "На связи · " + c.Me.Channel.Text :
             c.Hosting && options.Internet && c.Waiting == 0 && clock.Elapsed.TotalSeconds > 8 ? "Прямой вход · проверяем резерв" :
             people.Length > 1 ? "На связи" : "Комната открыта";
         CallStatus.Text = leaving ? "Выходим…" : DateTime.UtcNow < noticeUntil ? notice :
@@ -332,13 +361,14 @@ public partial class MainWindow : Window
         using var current = new CancellationTokenSource();
         TurnRoute.PreferTurn = options.Internet && TurnFirst.IsChecked == true;
         session = current;
-        using var active = new Conference(options.Name, offer == null);
+        using var active = new Conference(options.Name, offer == null) { AllowForwarding = options.AllowForwarding };
         call = active;
         copied = false; End.IsEnabled = true; leaving = false;
         sound.Blocked = false;
         Status.Text = "";
         clock.Restart();
         noticeUntil = DateTime.MinValue;
+        meterTick.Start();
         Page(); Refresh();
         try
         {
@@ -356,6 +386,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            meterTick.Stop();
             sound.CloseDevices();
             call = null; session = null;
             shown = null; indicators.Clear(); Members.Children.Clear();

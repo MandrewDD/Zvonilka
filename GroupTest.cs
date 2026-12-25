@@ -10,6 +10,82 @@ namespace Zvonilka;
 
 internal static class GroupTest
 {
+    internal static async Task TestRoutes()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+        using var volunteer = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var token = deadline.Token;
+        using var host = new Conference("Creator", true);
+        using var helper = new Conference("Helper", false);
+        using var guest = new Conference("Peer", false) { TestStartViaCloud = true, FirstCheckMs = 1600, RetryDirectMs = 3500 };
+        using var direct = new Conference("Direct", false) { TestStartViaCloud = true, FirstCheckMs = 3200 };
+        var all = new[] { host, helper, guest, direct };
+        var tasks = new List<Task>();
+        try
+        {
+            tasks.Add(host.Run(null, true, token, IPAddress.Loopback, 0, testing: true));
+            await Until(() => host.Invite != null && host.Waiting >= 1, "ready", token);
+            var offer = host.Invite!;
+            tasks.Add(Task.Run(() => helper.Run(offer, true, volunteer.Token, port: host.TcpPort, testing: true)));
+            await Until(() => helper.Connected && helper.People.Length == 2, "helper", token);
+            // Simulate a guest with no direct path to the creator.
+            var blocked = new Offer(offer.Tcp, new[] { IPAddress.Loopback }, Array.Empty<IPEndPoint>());
+            tasks.Add(Task.Run(() => guest.Run(blocked, true, token, port: 0, testing: true)));
+            tasks.Add(Task.Run(() => direct.Run(offer, true, token, port: host.TcpPort, testing: true)));
+            var fallback = TurnRoute.Enabled ? RouteInfo.TurnUdp : RouteInfo.WebSocket;
+            bool Original(Conference c) => TurnRoute.Enabled ? c.ViaTurn : c.ViaRelay;
+            await Until(() => Original(guest) && Original(direct) && all.All(c => c.People.Length == 4), "cloud audio ready", token);
+            if (guest.Me.Channel == RouteInfo.TurnTls) fallback = RouteInfo.TurnTls;
+            var directFallback = direct.Me.Channel;
+            Console.Error.WriteLine($"Original: {guest.Route}, {direct.Route}");
+            var remote = guest.People.Single(p => p.Id == direct.Me.Id);
+            remote.Volume = 115;
+            await Task.Delay(2000, token);
+            if (helper.Forwarded != 0 || !Original(guest)) throw new Exception("forwarding without consent");
+            using var codec = Silence.CreateEncoder();
+            var tone = Enumerable.Range(0, 960).Select(i => (short)(5500 * Math.Sin(i * .11))).ToArray();
+            var buf = new byte[400];
+            await Exchange(guest, direct);
+            if (!Original(guest) || guest.Reconnects != 0) throw new Exception("failed probe interrupted audio");
+            Console.Error.WriteLine("OK failed direct probe, forwarding off");
+            helper.AllowForwarding = true;
+            await Until(() => all.All(c => c.People.Single(p => p.Id == guest.Me.Id).Channel.Via == helper.Me.Id)
+                && direct.PathChanges == 1 && !Original(direct) && guest.PathChanges == 1, "direct and peer routes", token);
+            if (direct.Me.Channel != RouteInfo.Udp && direct.Me.Channel != RouteInfo.Tcp) throw new Exception("route mismatch");
+            Console.Error.WriteLine($"Routes: {guest.Route}, {direct.Route}");
+            async Task Exchange(Conference from, Conference to)
+            {
+                int before = to.Received;
+                from.SetMuted(false);
+                for (int i = 0; i < 18; i++)
+                {
+                    from.SendAudio(buf, codec.Encode(tone, 960, buf, buf.Length));
+                    await Task.Delay(20, token);
+                }
+                await Until(() => to.Received >= before + 10, "audio " + from.Me.Name + " to " + to.Me.Name, token);
+                from.SetMuted(true);
+            }
+            int sent = helper.Forwarded;
+            await Exchange(guest, direct);
+            if (helper.Forwarded - sent < 10) throw new Exception("audio bypassed relay");
+            await Exchange(direct, guest);
+            direct.DropMediaForTest();
+            await Until(() => Original(direct) && direct.Me.Channel == directFallback, "direct recovery", token);
+            volunteer.Cancel();
+            await Until(() => Original(guest) && guest.People.Length == 3 &&
+                guest.Me.Channel == fallback, "helper departure", token);
+            await Exchange(guest, direct);
+            await Exchange(direct, guest);
+            if (guest.Reconnects != 0 || direct.Reconnects != 0 || !guest.People.Contains(remote) || remote.Volume != 115)
+                throw new Exception("unexpected rejoin");
+            Console.Error.WriteLine("OK route changes without rejoining");
+        }
+        finally
+        {
+            deadline.Cancel();
+            await Task.WhenAny(Task.WhenAll(tasks), Task.Delay(3000));
+        }
+    }
     private static async Task Until(Func<bool> ok, string step, CancellationToken token)
     {
         for (int i = 0; i < 300 && !ok(); i++) await Task.Delay(50, token);

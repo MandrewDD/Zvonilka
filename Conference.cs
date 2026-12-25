@@ -21,8 +21,8 @@ internal sealed class Participant : IDisposable
     internal readonly string Name;
     internal volatile bool Muted;
     internal volatile int Volume = 100;
-    internal int LastVoice = Environment.TickCount - 10000;
-    public bool Speaking => !Muted && unchecked((uint)(Environment.TickCount - Volatile.Read(ref LastVoice))) < 240;
+    internal volatile RouteInfo Channel = RouteInfo.Unknown;
+    internal readonly VoiceMeter Meter = new();
     private IOpusDecoder? decoder;
     private readonly short[] samples = new short[Voice.Samples];
     private readonly byte[] bytes = new byte[Voice.Samples * 2];
@@ -36,12 +36,6 @@ internal sealed class Participant : IDisposable
             char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).Take(24).ToArray()).Trim();
         return name.Length == 0 ? "Ноу нейм" : name;
     }
-    internal void Meter(short[] pcm)
-    {
-        long sum = 0;
-        foreach (int sample in pcm) sum += (long)sample * sample;
-        if (sum > 180L * 180 * pcm.Length) Volatile.Write(ref LastVoice, Environment.TickCount);
-    }
     internal void Play(byte[] data, int offset, int size)
     {
         lock (samples)
@@ -51,7 +45,7 @@ internal sealed class Participant : IDisposable
             if (decoder.Decode(data.AsSpan(offset, size), samples, Voice.Samples, false) != Voice.Samples)
                 throw new InvalidDataException();
             Muted = false;
-            Meter(samples);
+            Meter.Update(samples, Environment.TickCount);
             Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
             if (Audio.BufferedBytes > bytes.Length * 6) Audio.ClearBuffer();
             Audio.AddSamples(bytes, 0, bytes.Length);
@@ -100,13 +94,13 @@ internal sealed class Mix : IWaveProvider
 }
 
 // Message boundaries are independent of the underlying TCP/DTLS transport.
-internal sealed class PeerPipe : IDisposable
+internal sealed partial class PeerPipe : IDisposable
 {
     private readonly IVoiceLink link;
     internal readonly Participant User;
     private readonly BlockingCollection<byte[]> messages = new(48);
     private int stopped;
-    public string Protocol => link.Protocol;
+    public string Protocol => Through != null ? "Peer Relay · DTLS" : ActivePath?.Protocol ?? link.Protocol;
     internal PeerPipe(IVoiceLink link, Participant user) { this.link = link; User = user; }
     internal static void SendOne(IVoiceLink link, byte[] message)
     {
@@ -127,13 +121,18 @@ internal sealed class PeerPipe : IDisposable
     internal void Post(byte[] message)
     {
         if (stopped != 0) return;
+        if (message[0] == Conference.Speech && ActivePath is PeerPipe media && !media.End.IsCancellationRequested)
+        {
+            media.Post(message);
+            return;
+        }
         try { messages.TryAdd(message); } catch (InvalidOperationException) { }
     }
     private void Writer()
     {
         // Batch up to 40 ms over WSS to cut request usage. Direct calls send immediately.
-        var packet = new byte[1300];
-        bool relay = Protocol.StartsWith("Cloudflare", StringComparison.Ordinal);
+        var packet = new byte[Through == null ? 1300 : 1040];
+        bool relay = link.Protocol.StartsWith("Cloudflare", StringComparison.Ordinal);
         try
         {
             foreach (var first in messages.GetConsumingEnumerable())
@@ -190,12 +189,13 @@ internal sealed class PeerPipe : IDisposable
     {
         if (Interlocked.Exchange(ref stopped, 1) != 0) return;
         messages.CompleteAdding();
+        lifetime.Cancel();
         try { link.Abort(); } catch (Exception) { }
     }
     public void Dispose() => Abort();
 }
 
-internal sealed class Conference : IDisposable
+internal sealed partial class Conference : IDisposable
 {
     internal const int Capacity = 6;
     internal const byte Speech = 5;
@@ -233,7 +233,7 @@ internal sealed class Conference : IDisposable
         Hosting = hosting;
         Me = new Participant(Guid.NewGuid(), name) { Muted = true };
         People = new[] { Me };
-        if (hosting) { HostName = Me.Name; Connected = true; }
+        if (hosting) { Me.Channel = RouteInfo.Host; HostName = Me.Name; Connected = true; }
     }
     internal void SendAudio(byte[] data, int count)
     {
@@ -258,10 +258,10 @@ internal sealed class Conference : IDisposable
         byte[] message;
         if (Hosting)
         {
+            var roster = new[] { Me }.Concat(peers.Select(p => p.User)).ToArray();
             using var ms = new MemoryStream();
             using var w = new BinaryWriter(ms);
             w.Write(Members);
-            var roster = People;
             w.Write((byte)roster.Length);
             foreach (var person in roster)
             {
@@ -271,7 +271,16 @@ internal sealed class Conference : IDisposable
                 w.Write((byte)name.Length);
                 w.Write(name);
             }
-            message = ms.ToArray();
+            WriteRoutes(w, peers);
+            foreach (var peer in peers)
+            {
+                // A private session token binds a new media path to this connection.
+                long pos = ms.Position;
+                w.Write(peer.Session.ToByteArray());
+                peer.Post(ms.ToArray());
+                ms.SetLength(pos);
+            }
+            return;
         }
         else message = new byte[] { Mute, (byte)(Me.Muted ? 1 : 0) };
         foreach (var link in peers) link.Post(message);
@@ -289,6 +298,8 @@ internal sealed class Conference : IDisposable
         int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool testing = false)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        localTest = testing;
+        internet = online;
         _ = Heartbeat(lifetime.Token);
         try
         {
@@ -308,7 +319,7 @@ internal sealed class Conference : IDisposable
                     // A route can complete TLS but fail during the room greeting.
                     // Periodically bypass direct routes to avoid picking it forever.
                     using var link = await GroupNetwork.Connect(offer, online, token, port, skipTcp,
-                        relayOnly || (online && failures % 3 == 1), testing, preferTls, skipTurn);
+                        relayOnly || (testing && TestStartViaCloud) || (online && failures % 3 == 1), testing, preferTls, skipTurn);
                     if (token.IsCancellationRequested) return;
                     using var abort = token.Register(link.Abort);
                     byte[] challenge = Guid.NewGuid().ToByteArray();
@@ -323,6 +334,8 @@ internal sealed class Conference : IDisposable
                     Connected = true;
                     Status = "Получаем список участников…";
                     Announce();
+                    if (online && !relayOnly && !TurnRoute.PreferTurn && pipe.Cloud)
+                        _ = Optimize(pipe, offer, port, skipTcp);
                     pipe.Run((b, o, n) => Handle(pipe, b, o, n), token);
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && !Ended)
@@ -382,6 +395,11 @@ internal sealed class Conference : IDisposable
                     {
                         using var stop = token.Register(link.Abort);
                         byte[] hello = PeerPipe.ReadOne(link);
+                        if (hello[0] == Upgrade)
+                        {
+                            AcceptUpgrade(hello, link, room, token);
+                            return;
+                        }
                         if (hello.Length < 34 || hello.Length > 105 || hello[0] != Hello) throw new InvalidDataException();
                         Guid id = ReadId(hello, 1);
                         if (id == Me.Id) throw new InvalidDataException();
@@ -495,6 +513,7 @@ internal sealed class Conference : IDisposable
                 next[i] = person;
             }
             if (next[0] == Me || !next.Contains(Me) || next.Distinct().Count() != count) throw new InvalidDataException();
+            ReadRoutes(r, next, source);
             HostName = next[0].Name;
             Status = "";
             if (!old.SequenceEqual(next))
@@ -508,9 +527,10 @@ internal sealed class Conference : IDisposable
             Status = "Создатель закрыл комнату."; Ended = true;
             throw new EndOfStreamException();
         }
-        else throw new InvalidDataException();
+        else if (!RouteControl(source, data, off, n)) throw new InvalidDataException();
     }
     internal void DisconnectForTest() { foreach (var link in links) link.Abort(); }
+    internal void DropMediaForTest() { foreach (var link in links) link.ActivePath?.Abort(); }
     internal async Task Leave()
     {
         Me.Muted = true;

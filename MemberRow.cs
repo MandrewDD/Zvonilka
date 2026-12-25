@@ -45,6 +45,16 @@ public partial class MainWindow
     private DockPanel MakeMember(Participant person, bool me, int slot)
     {
         var row = new DockPanel { Height = 56, Background = Brushes.Transparent };
+        var violet = new SolidColorBrush(Color.FromRgb(187, 168, 212));
+        if (person.Channel.Via != Guid.Empty)
+        {
+            var branch = new Canvas { Width = 27, IsHitTestVisible = false };
+            branch.Children.Add(new Path
+            {
+                Data = Geometry.Parse("M16,-11 V28 H26"), Stroke = violet, Opacity = .75, StrokeThickness = 1.4
+            });
+            row.Children.Add(branch);
+        }
         row.Children.Add(Avatar(slot));
         var icon = new Grid { Width = 24, Height = 28 };
         DockPanel.SetDock(icon, Dock.Right);
@@ -68,8 +78,18 @@ public partial class MainWindow
         icon.Children.Add(slash);
         var bars = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         icon.Children.Add(bars);
-        for (int i = 0; i < 5; i++)
-            bars.Children.Add(new Rectangle { Width = 2, Fill = Brushes.WhiteSmoke, Margin = new Thickness(1, 0, 1, 0), VerticalAlignment = VerticalAlignment.Center });
+        var meter = person.Meter;
+        var scales = new ScaleTransform[meter.Count];
+        for (int i = 0; i < scales.Length; i++)
+        {
+            scales[i] = new ScaleTransform();
+            bars.Children.Add(new Rectangle
+            {
+                Width = 2, Height = 24, Fill = Brushes.WhiteSmoke, Margin = new Thickness(1, 0, 1, 0),
+                VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(.5, .5),
+                RenderTransform = scales[i]
+            });
+        }
         if (!me)
         {
             var controls = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed, Margin = new Thickness(6, 0, 7, 0) };
@@ -108,27 +128,65 @@ public partial class MainWindow
             slider.LostMouseCapture += (_, _) => { if (!row.IsMouseOver) System.Windows.Input.Keyboard.ClearFocus(); Reveal(); };
             slider.LostKeyboardFocus += (_, _) => Reveal();
         }
-        var title = new TextBlock { FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = person.Name };
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var title = new TextBlock { FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = person.Name };
         title.Inlines.Add(person.Name);
         if (me) title.Inlines.Add(new System.Windows.Documents.Run("  вы") { FontSize = 13, Foreground = (Brush)FindResource("Dim"), FontWeight = FontWeights.Normal });
-        row.Children.Add(title);
-        bool? speaking = null, muted = null;
+        info.Children.Add(title);
+        var channel = new DockPanel { Opacity = .78, Margin = new Thickness(0, 1, 0, 0) };
+        var symbol = new Path { Width = 13, Height = 13, Margin = new Thickness(0, 0, 5, 0), StrokeThickness = 1.1 };
+        var caption = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        channel.Children.Add(symbol);
+        channel.Children.Add(caption);
+        info.Children.Add(channel);
+        row.Children.Add(info);
+        RouteInfo? last = null;
+        void UpdateRoute()
+        {
+            var route = person.Channel;
+            if (last == route || (last?.Code == route.Code && last?.Via == route.Via && last.Text == route.Text)) return;
+            last = route;
+            caption.Foreground = symbol.Stroke = route.Via != Guid.Empty ? violet : (Brush)FindResource("Dim");
+            string? shape = route.Code switch
+            {
+                2 or 3 => "M1,7 H12 M4,4 L1,7 4,10 M9,4 L12,7 9,10",
+                4 or 5 => "M4,10 H10 A2.5,2.5 0 0,0 10,5 A4,4 0 0,0 2.5,6 A2.2,2.2 0 0,0 4,10 Z",
+                6 => "M5,3 L1,7 5,11 M8,3 L12,7 8,11",
+                7 => "M2,2 V9 H12 M9,6 L12,9 9,12",
+                _ => null
+            };
+            symbol.Visibility = Show(shape != null);
+            symbol.Data = shape == null ? null : Geometry.Parse(shape);
+            caption.Text = route.Via != Guid.Empty && route.Via == call?.Me.Id ? "Через вас" :
+                route == RouteInfo.Unknown && slot != 0 ? "Канал неизвестен" : route.Text;
+            channel.ToolTip = caption.Text;
+        }
+        UpdateRoute();
+        bool? speaking = null, muted = null, loud = null;
         indicators.Add(() =>
         {
-            bool talk = person.Speaking;
-            if (speaking != talk || muted != person.Muted)
+            UpdateRoute();
+            int now = Environment.TickCount;
+            bool silent = person.Muted;
+            bool talk = !silent && meter.Active(now);
+            bool overload = talk && meter.Loud(now);
+            if (speaking != talk || muted != silent || loud != overload)
             {
-                speaking = talk; muted = person.Muted;
+                speaking = talk; muted = silent; loud = overload;
                 title.FontWeight = talk ? FontWeights.SemiBold : FontWeights.Normal;
                 title.Foreground = talk ? Brushes.WhiteSmoke : Brushes.LightGray;
                 mic.Visibility = Show(!talk); bars.Visibility = Show(talk);
                 mic.Text = "\uE720";
-                slash.Visibility = Show(person.Muted);
-                mic.Foreground = person.Muted ? Brushes.LightSalmon : (Brush)FindResource("Dim");
-                icon.ToolTip = talk ? "Говорит" : person.Muted ? "Микрофон выключен" : "Микрофон включён";
+                slash.Visibility = Show(silent);
+                mic.Foreground = silent ? Brushes.LightSalmon : (Brush)FindResource("Dim");
+                foreach (Rectangle bar in bars.Children)
+                    bar.Fill = overload ? Brushes.Tomato : Brushes.WhiteSmoke;
+                icon.ToolTip = overload ? "Слишком громко" : talk ? "Говорит" : silent ? "Микрофон выключен" : "Микрофон включён";
+                AutomationProperties.SetName(icon, (string)icon.ToolTip);
             }
-            if (talk) for (int i = 0; i < 5; i++)
-                ((Rectangle)bars.Children[i]).Height = 5 + Math.Abs(Math.Sin(Environment.TickCount * .012 + i * 2)) * new[] { 5, 12, 16, 11, 5 }[i];
+            if (talk)
+                for (int i = 0; i < scales.Length; i++)
+                    scales[i].ScaleY = meter.Height(i, now) / 24;
         });
         return row;
     }

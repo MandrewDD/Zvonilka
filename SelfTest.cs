@@ -67,6 +67,7 @@ internal static class SelfTest
     {
         Task.Run(CheckUpdates).GetAwaiter().GetResult();
         TestMicrophone();
+        TestVoiceMeter();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         using var room = new Room(IPAddress.Loopback, 0);
         var raw = room.Invite(IPAddress.Parse("192.168.1.13")).ToString();
@@ -164,6 +165,50 @@ internal static class SelfTest
             try { Updater.ParseRelease(System.Text.Encoding.UTF8.GetBytes(broken)); Check(false); }
             catch (InvalidDataException) { }
         }
+    }
+
+    private static void TestVoiceMeter()
+    {
+        var pcm = new short[Voice.Samples];
+        void Tone(int hz, int peak)
+        {
+            for (int i = 0; i < pcm.Length; i++)
+                pcm[i] = (short)(peak * Math.Sin(2 * Math.PI * hz * i / Voice.Rate));
+        }
+        int now = Environment.TickCount;
+        var meter = new VoiceMeter();
+        meter.Update(pcm, now);
+        Check(!meter.Active(now) && !meter.Loud(now));
+        int index = 0;
+        foreach (int hz in new[] { 140, 370, 960, 2450, 6200 })
+        {
+            now = unchecked(now + 300);
+            Tone(hz, 5000);
+            meter.Update(pcm, now);
+            Check(meter.Active(now) && !meter.Loud(now));
+            for (int j = 0; j < meter.Count; j++)
+                if (j != index) Check(meter.Height(index, now) > meter.Height(j, now));
+            index++;
+        }
+        double normal = meter.Height(4, now);
+        Check(meter.Height(4, now + 150) < normal && !meter.Active(now + 240));
+        Tone(6200, 19000);
+        meter.Update(pcm, now += 300);
+        Check(meter.Height(4, now) > normal);
+        meter.Update(pcm, now += 20);
+        Check(!meter.Loud(now));
+        meter.Update(pcm, now += 20);
+        Check(meter.Loud(now));
+        Tone(370, 3000);
+        for (int i = 0; i < 12; i++) meter.Update(pcm, now += 20);
+        Check(!meter.Loud(now));
+        pcm[0] = short.MinValue;
+        meter.Update(pcm, now += 20);
+        Check(meter.Loud(now));
+        Tone(370, 3000);
+        meter.Update(pcm, now += 300, inputClipped: true);
+        Check(meter.Loud(now));
+        Console.Error.WriteLine("Voice meter: five bands, silence, overload and recovery OK");
     }
 
     private static void TestMicrophone()

@@ -38,7 +38,17 @@ internal sealed class Punch : IDisposable
     internal Socket SharedSocket => socket;
     internal void Refresh() => stun?.Send(socket);
 
-    public UdpLink Connect(Offer offer, bool host, CancellationToken token)
+    public UdpLink Connect(Offer offer, bool host, CancellationToken token, Offer? media = null)
+    {
+        Match(offer, host, token);
+        using var abort = token.Register(socket.Close);
+        var link = new UdpLink(socket, host, media ?? offer);
+        token.ThrowIfCancellationRequested();
+        transferred = true;
+        return link;
+    }
+
+    internal void Match(Offer offer, bool host, CancellationToken token)
     {
         byte[] request = offer.Probe(host), expected = offer.Probe(!host);
         byte[] packet = new byte[2048];
@@ -79,10 +89,8 @@ internal sealed class Punch : IDisposable
             PeerDetected = true;
             socket.Connect(source);
             socket.Send(request);
-            var link = new UdpLink(socket, host, offer);
             token.ThrowIfCancellationRequested();
-            transferred = true;
-            return link;
+            return;
         }
     }
 

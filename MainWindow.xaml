@@ -160,8 +160,8 @@
     </Button>
    </Grid>
    <Grid x:Name="Calling" Visibility="Collapsed">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="60"/></Grid.RowDefinitions>
-    <Button x:Name="Copy" HorizontalContentAlignment="Stretch" Style="{StaticResource Bare}" MinHeight="68" Click="CopyClick" ToolTip="Скопировать ссылку на комнату">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="60"/></Grid.RowDefinitions>
+    <Button x:Name="Copy" HorizontalContentAlignment="Stretch" Style="{StaticResource Bare}" MinHeight="46" Padding="0,10,0,0" Click="CopyClick" ToolTip="Скопировать ссылку на комнату">
      <DockPanel>
       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0">
        <TextBlock Style="{StaticResource Glyph}" Text="&#xE71B;"/><TextBlock x:Name="CopyLabel" Text="Ссылка"/>
@@ -169,14 +169,14 @@
       <TextBlock x:Name="RoomName" TextWrapping="Wrap" FontSize="20" Foreground="#EDEDEF" FontWeight="SemiBold" VerticalAlignment="Center"/>
      </DockPanel>
     </Button>
-    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
      <StackPanel x:Name="Members"/>
     </ScrollViewer>
-    <TextBlock x:Name="WaitNote" Grid.Row="1" Style="{StaticResource Note}" HorizontalAlignment="Center" IsHitTestVisible="False"/>
-    <DockPanel Grid.Row="2" Margin="0,10,0,18">
-     <TextBlock x:Name="Duration" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{StaticResource Note}" Text="00:00:00"/>
+    <TextBlock x:Name="WaitNote" Grid.Row="2" Style="{StaticResource Note}" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+    <DockPanel Grid.Row="1" Margin="0,0,0,18" MinHeight="23">
      <Path x:Name="Signal" Stroke="#ACD66E" StrokeThickness="2.1" Data="M1,13 V10 M5,13 V7 M9,13 V4 M13,13 V1" VerticalAlignment="Center" Margin="0,0,8,0"/>
-     <TextBlock x:Name="CallStatus" Style="{StaticResource Note}"/>
+     <TextBlock x:Name="Duration" DockPanel.Dock="Right" Margin="9,0,0,0" Style="{StaticResource Note}" Text="00:00:00" VerticalAlignment="Center"/>
+     <TextBlock x:Name="CallStatus" Style="{StaticResource Note}" VerticalAlignment="Center"/>
     </DockPanel>
     <Grid Grid.Row="3">
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="62"/><ColumnDefinition Width="66"/></Grid.ColumnDefinitions>
@@ -205,8 +205,8 @@
       </CheckBox>
      </Grid>
      <Button x:Name="Speaker" Grid.Column="1" Margin="8,0,0,0" Click="SpeakerClick" FontFamily="Segoe MDL2 Assets" Content="&#xE767;" FontSize="19" ToolTip="Звук"/>
-     <Button x:Name="End" Grid.Column="2" Margin="8,0,0,0" Background="#482327" Click="EndClick" ToolTip="Выйти из комнаты">
-      <Path Fill="#FF9292" Data="M1,7 C5,-1 19,-1 23,7 L20,10 15,7 16,4 Q12,3 8,4 L9,7 4,10 Z"/>
+     <Button x:Name="End" Grid.Column="2" Margin="8,0,0,0" Background="#482327" Click="EndClick" ToolTip="Выйти из комнаты" AutomationProperties.Name="Выйти из комнаты">
+      <Path Stroke="#FF9292" StrokeThickness="1.85" Data="M8,1 H1 V19 H8 M7,10 H19 M14,5 L19,10 14,15"/>
      </Button>
     </Grid>
    </Grid>
@@ -243,8 +243,12 @@
       <CheckBox x:Name="Internet" Click="OptionClick" Style="{StaticResource Switch}" Height="44" ToolTip="Отключите для прямых звонков только по TCP в своей сети.">
        <StackPanel><TextBlock Text="Интернет"/><TextBlock Style="{StaticResource Note}" Text="STUN, UPnP и резерв Cloudflare"/></StackPanel>
       </CheckBox>
-      <CheckBox x:Name="TurnFirst" Style="{StaticResource Switch}" Height="44">
-       <StackPanel><TextBlock Text="Сначала TURN"/><TextBlock Style="{StaticResource Note}" Text="По умолчанию маршруты проверяются параллельно"/></StackPanel>
+      <CheckBox x:Name="Forward" Click="OptionClick" Style="{StaticResource Switch}" MinHeight="54"
+                ToolTip="Разрешить одному участнику передавать звук через ваш компьютер. Расходуется ваш интернет. Настройка меняется между звонками.">
+       <StackPanel><TextBlock Text="Помогать с подключением"/><TextBlock Style="{StaticResource Note}" Text="Передача звука через ваш компьютер"/></StackPanel>
+      </CheckBox>
+      <CheckBox x:Name="TurnFirst" Style="{StaticResource Switch}" Height="44" ToolTip="При входе сначала проверяется TURN. Фоновая смена маршрута отключается.">
+       <StackPanel><TextBlock Text="Сначала TURN"/><TextBlock Style="{StaticResource Note}" Text="Без фоновой смены маршрута"/></StackPanel>
       </CheckBox>
      </StackPanel>
     </ScrollViewer>

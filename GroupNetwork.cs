@@ -142,6 +142,7 @@ internal static class GroupNetwork
         var v4 = local.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
         var v6 = local.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetworkV6 && Invitation.IsPublic(a));
         using var room = Listen(bind, port, online);
+        call.SigningRoom = room;
         call.TcpPort = room.Port;
         using var lease = CancellationTokenSource.CreateLinkedTokenSource(token);
         var mapped = new TaskCompletionSource<IPAddress?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -160,6 +161,7 @@ internal static class GroupNetwork
         void Accept(IVoiceLink link) => call.Accept(link, room, token);
         var tcp = room.Serve(Accept, token);
         UdpHub? hub = punch == null ? null : new UdpHub(punch, offer, token);
+        if (hub != null) call.ReturnProbe = hub.Probe;
         if (hub != null) _ = Task.Run(() => hub.Run(Accept));
         if (online)
         {
@@ -254,9 +256,10 @@ internal static class GroupNetwork
     // shared by address exchange and fallback, independently of TURN signalling.
     internal static async Task<IVoiceLink> Connect(Offer offer, bool online, CancellationToken token,
         int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool localTest = false,
-        bool preferTls = false, bool skipTurn = false)
+        bool preferTls = false, bool skipTurn = false, Action<IPEndPoint>? directProbe = null)
     {
-        if (online && TurnRoute.Enabled && !skipTurn && TurnRoute.PreferTurn)
+        bool directOnly = directProbe != null;
+        if (!directOnly && online && TurnRoute.Enabled && !skipTurn && TurnRoute.PreferTurn)
         {
             var firstChoice = await TurnRoute.TryGuest(offer, preferTls, token);
             if (firstChoice != null) return firstChoice;
@@ -276,10 +279,10 @@ internal static class GroupNetwork
             if (online)
             {
                 bool udp = !relayOnly && offer.Udp.Length > 0;
-                paired = Pair(offer, udp || attempts.Count > 0, stop);
+                if (!directOnly) paired = Pair(offer, udp || attempts.Count > 0, stop);
                 if (udp)
-                    attempts.Add(DirectUdp(offer, paired, localTest, stop));
-                if (TurnRoute.Enabled && !skipTurn)
+                    attempts.Add(DirectUdp(offer, paired, localTest, stop, directProbe));
+                if (!directOnly && TurnRoute.Enabled && !skipTurn)
                     attempts.Add(Turn(offer, preferTls, attempts.Count > 0, stop));
             }
 
@@ -311,7 +314,8 @@ internal static class GroupNetwork
         return await TurnRoute.TryGuest(offer, tls, token) ?? throw new IOException("TURN unavailable");
     }
 
-    private static async Task<IVoiceLink> DirectUdp(Offer offer, Task<Relay?> paired, bool localTest, CancellationToken token)
+    private static async Task<IVoiceLink> DirectUdp(Offer offer, Task<Relay?>? paired, bool localTest,
+        CancellationToken token, Action<IPEndPoint>? directProbe)
     {
         using var punch = TryPunch() ?? throw new IOException("UDP unavailable");
         if (!localTest) await Discover(punch, token);
@@ -319,7 +323,8 @@ internal static class GroupNetwork
         using var probes = CancellationTokenSource.CreateLinkedTokenSource(token);
         probes.CancelAfter(!localTest && punch.External == null ? 1400 : 3500);
         var udp = Task.Run(() => punch.Connect(offer, false, probes.Token));
-        if (punch.External != null && await Task.WhenAny(udp, paired) == paired)
+        if (punch.External != null && directProbe != null) directProbe(punch.External);
+        if (punch.External != null && paired != null && await Task.WhenAny(udp, paired) == paired)
         {
             try
             {
