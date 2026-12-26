@@ -340,7 +340,7 @@ internal sealed partial class Conference : IDisposable
                     NetworkLog.Add("guest ready " + link.Protocol);
                     Status = "Получаем список участников…";
                     Announce();
-                    if (online && !relayOnly && !TurnRoute.PreferTurn && pipe.Cloud)
+                    if (online && !relayOnly && pipe.Cloud)
                         _ = Optimize(pipe, offer, port, skipTcp);
                     pipe.Run((b, o, n) => Handle(pipe, b, o, n), token);
                 }

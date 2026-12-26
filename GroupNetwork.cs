@@ -280,12 +280,6 @@ internal static class GroupNetwork
     {
         bool directOnly = directProbe != null;
         NetworkLog.Add($"connect probe={directOnly} relayOnly={relayOnly} tcp={NetworkLog.Addresses(offer.Addresses)} udp={NetworkLog.Addresses(offer.Udp.Select(p => p.Address))}");
-        if (!directOnly && online && TurnRoute.Enabled && !skipTurn && TurnRoute.PreferTurn)
-        {
-            var firstChoice = await TurnRoute.TryGuest(offer, preferTls, token);
-            if (firstChoice != null) return firstChoice;
-            skipTurn = true;
-        }
         using var race = CancellationTokenSource.CreateLinkedTokenSource(token);
         var stop = race.Token;
         var attempts = new List<Task<IVoiceLink>>();
@@ -303,7 +297,7 @@ internal static class GroupNetwork
                 if (!directOnly) paired = Pair(offer, udp || attempts.Count > 0, stop);
                 if (udp)
                     attempts.Add(DirectUdp(offer, paired, localTest, stop, directProbe));
-                if (!relayOnly && !localTest && !TurnRoute.PreferTurn)
+                if (!relayOnly && !localTest)
                 {
                     if (!directOnly) attempts.Add(IceRoute.Connect(offer, stop));
                     else if (control?.SupportsIce == true) attempts.Add(control.RetryIce(offer, stop));

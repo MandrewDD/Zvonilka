@@ -11,7 +11,6 @@ namespace Zvonilka;
 internal static class TurnRoute
 {
     internal static bool Enabled;
-    internal static bool PreferTurn;
     internal static bool ForceTls;
     internal static bool NoHostForTest;
     internal static bool CanHost => Enabled && !NoHostForTest && TurnAccess.Enabled;

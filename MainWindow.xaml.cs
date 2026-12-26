@@ -64,7 +64,6 @@ public partial class MainWindow : Window
         Forward.IsChecked = options.AllowForwarding;
         Hotkey.Content = options.KeyName;
         Build.Content = "v" + Updater.Current;
-        TurnFirst.Visibility = Show(TurnRoute.Enabled);
         StateChanged += (_, _) =>
         {
             Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
@@ -135,7 +134,6 @@ public partial class MainWindow : Window
         Settings.Visibility = Show(settings);
         Internet.IsEnabled = session == null;
         Forward.IsEnabled = session == null && options.Internet;
-        TurnFirst.IsEnabled = session == null && options.Internet;
         NetworkCheck.IsEnabled = session == null && !checking;
     }
     private async void NetworkClick(object sender, RoutedEventArgs e)
@@ -224,7 +222,6 @@ public partial class MainWindow : Window
         options.Internet = Internet.IsChecked == true;
         options.AllowForwarding = Forward.IsChecked == true;
         Forward.IsEnabled = session == null && options.Internet;
-        TurnFirst.IsEnabled = session == null && options.Internet;
         SaveOptions();
     }
     private void HotkeyClick(object sender, RoutedEventArgs e)
@@ -404,7 +401,6 @@ public partial class MainWindow : Window
         ReportHint.Text = "";
         SaveOptions();
         using var current = new CancellationTokenSource();
-        TurnRoute.PreferTurn = options.Internet && TurnFirst.IsChecked == true;
         session = current;
         using var active = new Conference(options.Name, offer == null) { AllowForwarding = options.AllowForwarding };
         call = active;
