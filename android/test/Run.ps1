@@ -1,0 +1,37 @@
+param([ValidateSet(0,1,2)][int]$Mode = 0,[switch]$SkipInstall)
+$ErrorActionPreference='Stop'
+if ($env:ANDROID_SERIAL -notmatch '^emulator-[0-9]+$') { throw 'Select a test emulator first' }
+Set-Location "$PSScriptRoot/../.."
+$build="$env:ANDROID_HOME\build-tools\36.0.0"
+$jar="$env:ANDROID_HOME\platforms\android-35\android.jar"
+$tmp=Join-Path $PSScriptRoot "../../artifacts/android/test-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force "$tmp\classes","$tmp\dex" |Out-Null
+if (!$SkipInstall) {
+    & "$build\aapt2.exe" link -o "$tmp\test.apk" -I $jar --manifest android/test/AndroidManifest.xml
+    if($LASTEXITCODE){throw 'manifest'}
+    & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath "$jar;$build\core-lambda-stubs.jar" -d "$tmp\classes" android/java/Native.java android/test/AudioProbe.java
+    if($LASTEXITCODE){throw 'compile test'}
+    & "$env:JAVA_HOME\bin\java.exe" -cp "$build\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output "$tmp\dex" "$tmp\classes\org\zvonilka\app\AudioProbe.class"
+    if($LASTEXITCODE){throw 'dex test'}
+    $zip=[IO.Compression.ZipFile]::Open("$tmp\test.apk",'Update')
+    try{[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$tmp\dex\classes.dex",'classes.dex')|Out-Null}finally{$zip.Dispose()}
+    & "$build\zipalign.exe" 4 "$tmp\test.apk" "$tmp\aligned.apk"
+    if($LASTEXITCODE){throw 'align test'}
+    & ./android/Sign.ps1 $build "$tmp\aligned.apk" "$tmp\signed.apk"
+    adb install --no-incremental -r "$tmp\signed.apk"
+    if($LASTEXITCODE){throw 'install test'}
+}
+$exe="$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\examples\android_call.exe"
+$p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"
+try {
+    for ($i=0; $i -lt 50 -and !(Test-Path "$tmp\invite"); $i++){Start-Sleep -Milliseconds 100}
+    $invite=[IO.File]::ReadAllText("$tmp\invite")
+    $result=adb shell am instrument -w -e invite $invite -e mode $Mode org.zvonilka.test/org.zvonilka.app.AudioProbe
+    $result -notmatch 'zv4_'
+    if (!($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Android failed'}
+    if (!$p.WaitForExit(5000) -or $p.ExitCode -ne 0){throw 'Windows failed'}
+}finally{
+    if(!$p.HasExited){$p.Kill()}
+    Get-Content "$tmp\metrics.log","$tmp\errors.log"
+    if(Test-Path "$tmp\invite"){Remove-Item -LiteralPath "$tmp\invite"}
+}

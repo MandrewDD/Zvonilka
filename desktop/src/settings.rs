@@ -202,14 +202,50 @@ impl App {
                         &mut self.prefs.internet,
                         self.room.is_none(),
                     );
-                    switch(
-                        ui,
-                        rect(x, y + 445., w, 54.),
-                        "Помогать с подключением",
-                        "Передача звука через ваш компьютер",
-                        &mut self.prefs.forward,
-                        false,
-                    );
+                    let mode = self
+                        .room
+                        .as_ref()
+                        .and_then(|r| r.net.as_ref())
+                        .map_or(self.prefs.connection, |n| n.status().mode);
+                    let editable = self.room.is_none() && self.prefs.internet;
+                    {
+                        use zvonilka_net::Mode;
+                        for (idx, m) in [Mode::Auto, Mode::NoTurn, Mode::DirectOnly]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let width = (w - 8.) / 3.;
+                            let name = if m == Mode::Auto {
+                                "Авто"
+                            } else {
+                                m.label()
+                            };
+                            let bg = if m == mode { c(0x414147) } else { PANEL };
+                            if label_button(
+                                ui,
+                                rect(x + idx as f32 * (width + 4.), y + 451., width, 34.),
+                                name,
+                                "",
+                                bg,
+                                12.,
+                            )
+                            .clicked()
+                                && editable
+                            {
+                                self.prefs.connection = m;
+                            }
+                        }
+                    }
+                    let hint = if self.room.is_some() {
+                        "Для смены режима выйдите из комнаты"
+                    } else {
+                        match mode {
+                            zvonilka_net::Mode::Auto => "Приоритет у прямого соединения",
+                            zvonilka_net::Mode::NoTurn => "Резервный канал — WebSocket",
+                            zvonilka_net::Mode::DirectOnly => "Без передачи звука через серверы",
+                        }
+                    };
+                    text(ui, pos2(x, y + 497.), hint, 12., false, DIM);
                     text(ui, pos2(x, y + 522.), "Диагностика связи", 17., true, INK);
                     text(
                         ui,

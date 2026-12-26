@@ -1,10 +1,10 @@
 # Звонилка
 
-[Скачать Zvonilka.exe для Windows x64](https://github.com/MandrewDD/Zvonilka/releases/latest/download/Zvonilka.exe)
+[Windows x64](https://github.com/MandrewDD/Zvonilka/releases/latest/download/Zvonilka.exe) · [Android 8+](https://github.com/MandrewDD/Zvonilka/releases/latest/download/Zvonilka.apk)
 
-**0.6.0 на Rust** поддерживает звонки через интернет вдвоём. Оба участника нажимают **Обновить**. Создайте новую комнату и отправьте автоматически скопированную ссылку другу. Друг копирует ссылку и нажимает **Войти в комнату**. Включите микрофоны. Для встречи нужен доступ к Cloudflare. После подключения приоритет у прямого UDP. Доступны резервные пути и повторная проверка прямой связи.
+**0.6.1 на Rust** поддерживает звонки вдвоём. В Windows нажмите **Обновить**, на Android установите APK. Создайте комнату и отправьте автоматически скопированную ссылку другу. Друг копирует ссылку и нажимает **Войти в комнату**. Включите микрофоны. Для встречи нужен доступ к Cloudflare. Приоритет у прямого UDP. Перед звонком можно выбрать «Без TURN» или «Только напрямую». В первом случае остаётся резервная передача голоса через WebSocket.
 
-[Клиент и сборка](desktop/README.md) · [Транспорт и тесты](transport/README.md) · [Групповая версия 0.5.7](https://github.com/MandrewDD/Zvonilka/releases/tag/v0.5.7)
+[Windows](desktop/README.md) · [Android](android/README.md) · [Транспорт и тесты](transport/README.md) · [Групповая версия 0.5.7](https://github.com/MandrewDD/Zvonilka/releases/tag/v0.5.7)
 
 # Архивное описание 0.5.7
 

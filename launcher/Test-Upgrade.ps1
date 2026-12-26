@@ -1,5 +1,5 @@
 # Run with Windows PowerShell 5.1 against copies of the two release artifacts.
-param([string] $Old = 'artifacts/v0.5.7/Zvonilka.exe', [string] $Release = 'artifacts/v0.6.0')
+param([string] $Old = 'artifacts/v0.5.7/Zvonilka.exe', [string] $Release = 'artifacts/v0.6.1')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $dir=New-Item -ItemType Directory -Path (Join-Path 'artifacts' ("upgrade-" + [guid]::NewGuid().ToString('N')))

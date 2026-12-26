@@ -3,6 +3,7 @@ struct UiTest {
     ctx: Context,
     app: App,
     time: f64,
+    height: f32,
 }
 impl UiTest {
     fn new() -> Self {
@@ -15,6 +16,7 @@ impl UiTest {
                 ..App::default()
             },
             time: 0.,
+            height: 580.,
         };
         test.frame(vec![]);
         test
@@ -23,7 +25,7 @@ impl UiTest {
         self.time += 0.1;
         let _ = self.ctx.run(
             RawInput {
-                screen_rect: Some(paint::rect(0., 0., 414., 580.)),
+                screen_rect: Some(paint::rect(0., 0., 414., self.height)),
                 events,
                 time: Some(self.time),
                 ..Default::default()
@@ -126,4 +128,24 @@ fn internet_room_status_and_remote_leave() {
         std::thread::sleep(Duration::from_millis(30));
     }
     panic!("guest remained in closed room");
+}
+
+#[test]
+fn transport_selection_and_legacy_preferences() {
+    use zvonilka_net::Mode;
+    let saved: Preferences = serde_json::from_str(r#"{"internet":true,"forward":false}"#).unwrap();
+    assert_eq!(saved.connection, Mode::Auto);
+    let mut t = UiTest::new();
+    t.height = 820.;
+    t.app.settings = true;
+    t.frame(vec![]);
+    t.click(199., 517.);
+    assert_eq!(t.app.prefs.connection, Mode::NoTurn);
+    t.click(305., 517.);
+    assert_eq!(t.app.prefs.connection, Mode::DirectOnly);
+    let roundtrip: Preferences =
+        serde_json::from_slice(&serde_json::to_vec(&t.app.prefs).unwrap()).unwrap();
+    assert_eq!(roundtrip.connection, Mode::DirectOnly);
+    t.click(75., 517.);
+    assert_eq!(t.app.prefs.connection, Mode::Auto);
 }

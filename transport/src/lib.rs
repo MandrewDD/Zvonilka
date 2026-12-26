@@ -24,8 +24,37 @@ const PREFIX: &str = "zvonilka://join/zv4_";
 const INVALID: &str = "Нужна ссылка из интернет-версии Rust";
 const ERR: &str = "Не удалось запустить соединение";
 pub type Block = [u8; 640];
+/// Applies to voice only. Encrypted signalling still uses the rendezvous service.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+pub enum Mode {
+    #[default]
+    Auto,
+    NoTurn,
+    DirectOnly,
+}
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Автоматически",
+            Self::NoTurn => "Без TURN",
+            Self::DirectOnly => "Только напрямую",
+        }
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    pub mode: Mode,
     pub remote: Option<(String, bool)>,
     pub path: Option<Path>,
     pub tls: bool,
@@ -52,7 +81,8 @@ impl Status {
     }
     pub fn report(&self) -> String {
         format!(
-            "Звонилка Rust\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            "Звонилка Rust\nРежим — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            self.mode.label(),
             self.label(),
             self.direct,
             self.rounds,
@@ -70,6 +100,7 @@ impl Status {
 
 #[derive(Clone, Copy, Default)]
 struct Policy {
+    mode: Mode,
     no_direct: bool,
     no_turn: bool,
     no_wss_media: bool,
@@ -184,12 +215,27 @@ struct Context {
 }
 impl Internet {
     pub fn start(invite: Option<&str>, name: &str) -> Result<Self, &'static str> {
-        Self::open(invite, name, Policy::default())
+        Self::start_with_mode(invite, name, Mode::Auto)
+    }
+    pub fn start_with_mode(
+        invite: Option<&str>,
+        name: &str,
+        mode: Mode,
+    ) -> Result<Self, &'static str> {
+        Self::open(
+            invite,
+            name,
+            Policy {
+                mode,
+                ..Default::default()
+            },
+        )
     }
     fn open(invite: Option<&str>, name: &str, policy: Policy) -> Result<Self, &'static str> {
         let (local, link) = Endpoint::new(invite, name, policy)?;
         let host = local.host;
         let (tx, status) = watch::channel(Status {
+            mode: policy.mode,
             reason: "Подключение…",
             ..Default::default()
         });
@@ -244,6 +290,9 @@ impl Internet {
     }
     pub fn mute(&self, mute: bool) {
         self.shared.muted.store(mute, Ordering::Relaxed);
+    }
+    pub fn is_muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Relaxed)
     }
     pub fn status(&self) -> Status {
         let mut s = self.status.borrow().clone();

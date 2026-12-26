@@ -5,6 +5,7 @@ use zvonilka_core::{Channel, MAX_PACKET};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Signal {
+    Limits(Mode),
     Info(String, bool),
     Auth(u32, String, String),
     Candidate(u32, String),
@@ -179,6 +180,7 @@ impl Context {
         self.audio.muted.store(true, Ordering::Relaxed);
         self.status.send_modify(|s| {
             *s = Status {
+                mode: self.local.policy.mode,
                 retries: s.retries + u32::from(failures > 0),
                 reason: if failures > 0 {
                     "Нет связи. Повторяем…"
@@ -210,6 +212,12 @@ impl Context {
         }
         let mut lanes: [Lane; 3] = Default::default();
         lanes[WS].tx = Some(ws);
+        // WS preserves ordering. Agree on the stricter mode before advertising
+        // access or requesting any credentials. 0.6.0 ignores unknown signals.
+        let mut mode = e.policy.mode;
+        if mode != Mode::Auto {
+            lanes[WS].control(&mut ch, &Signal::Limits(mode));
+        }
         let mut pass = relay::pass(e);
         lanes[WS].control(&mut ch, &Signal::Info(e.name.clone(), pass.is_some()));
         let mut direct = Direct::new(e, 1, &stop);
@@ -217,7 +225,12 @@ impl Context {
         let mut turn_rx = Some(trx);
         let mut stats = self.status.borrow().clone();
         stats.direct = "проверка";
-        stats.turn = "ожидание";
+        stats.mode = mode;
+        stats.turn = if mode == Mode::Auto {
+            "ожидание"
+        } else {
+            "отключён"
+        };
         let mut peer_pass = None;
         let mut requested = false;
         let start = Instant::now();
@@ -252,9 +265,13 @@ impl Context {
                         stats.direct="повтор проверки";
                     }
                     stats.rounds=direct.number;
+                    if mode==Mode::DirectOnly && stats.path.is_none(){
+                        stats.reason=if live.elapsed()>Duration::from_secs(6){"Нет прямой связи · повторяем…"}else{"Проверяем прямую связь…"};
+                    }
                     if stats.path.is_some(){live=Instant::now();}
+                    else if mode==Mode::DirectOnly&&lanes[WS].ok.is_some_and(|t|t.elapsed()<TTL){ /* signalling only */ }
                     else if live.elapsed()>Duration::from_secs(10){return false}
-                    if !requested && peer_pass.is_some() && start.elapsed()>Duration::from_millis(300)
+                    if mode==Mode::Auto && !e.policy.no_turn && !requested && peer_pass.is_some() && start.elapsed()>Duration::from_millis(300)
                         &&stats.path!=Some(Path::Direct) && (e.host||peer_pass==Some(false)){
                         if let Some(token)=pass.take(){
                             requested=true;
@@ -302,7 +319,9 @@ impl Context {
                     Event::Data(path,data)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
                         let [23,kind,packet @ ..]=data.as_slice()else{continue};
+                        if path==Path::Turn && mode!=Mode::Auto{continue}
                         if *kind==4{
+                            if path==Path::WebSocket&&(mode==Mode::DirectOnly||e.policy.no_wss_media){continue}
                             if let Ok(bytes)=ch.receive(&call,Instant::now(),packet,&mut buffer)
                             &&let Some(frame)=codec.decode(bytes){
                                 stats.received+=1;
@@ -320,6 +339,7 @@ impl Context {
                             },
                             Signal::Pong(id,m) if lanes[i].answered(id)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}
+                                if i==WS&&mode==Mode::DirectOnly{continue}
                                 if i==WS&&(e.policy.no_wss_media||start.elapsed()<Duration::from_millis(700)){
                                     lanes[i].ok=None;
                                     continue
@@ -329,17 +349,23 @@ impl Context {
                                 if i==1{stats.turn="доступно";}
                             },
                             Signal::Bye=>return true,
+                            Signal::Limits(limit) if i==WS&&peer_pass.is_none()=>{
+                                mode=mode.max(limit);
+                                stats.mode=mode;
+                                if mode!=Mode::Auto{pass=None;stats.turn="отключён";}
+                                if mode==Mode::DirectOnly{call.lost(me,remote,Path::WebSocket);}
+                            },
                             Signal::Info(name,can_turn) if i==WS&&peer_pass.is_none()=>{
                                 peer_pass=Some(can_turn);
                                 stats.remote=Some((display_name(&name),true));
                             },
-                            Signal::Ticket(ticket) if i==WS&&!requested&&!e.policy.no_turn && ticket.len()==43&&B64.decode(&ticket).is_ok()=>{
+                            Signal::Ticket(ticket) if i==WS&&mode==Mode::Auto&&peer_pass==Some(true)&&!requested&&!e.policy.no_turn && ticket.len()==43&&B64.decode(&ticket).is_ok()=>{
                                 requested=true;
                                 stats.turn="запрос";
                                 relay::request(e.room.clone(),ticket,events.clone(),stop.clone());
                             },
                             Signal::Auth(t,..)|Signal::Candidate(t,_) if i==WS=>{
-                                if t==0{let _=turn.try_send(signal);continue}
+                                if t==0{if mode==Mode::Auto&&!e.policy.no_turn{let _=turn.try_send(signal);}continue}
                                 if !e.host&&t==direct.number+1&&matches!(signal,Signal::Auth(..))&&direct.started.elapsed()>Duration::from_secs(2){
                                     direct=Direct::new(e,t,&stop);
                                     lanes[0]=Lane::default();

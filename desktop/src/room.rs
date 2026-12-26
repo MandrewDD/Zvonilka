@@ -158,7 +158,7 @@ fn held(ctx: &Context, key: &str) -> bool {
 impl App {
     pub(crate) fn online(&mut self, invite: Option<&str>) {
         let name = zvonilka_net::display_name(&self.prefs.name);
-        match Internet::start(invite, &name) {
+        match Internet::start_with_mode(invite, &name, self.prefs.connection) {
             Ok(net) => {
                 let host = net.host;
                 let mut me = Member::new(&name, true, host);

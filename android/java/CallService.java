@@ -1,0 +1,196 @@
+package org.zvonilka.app;
+
+import android.app.*;
+import android.content.*;
+import android.media.*;
+import android.os.*;
+import android.os.Process;
+import org.json.JSONObject;
+
+public final class CallService extends Service {
+    static volatile CallService active;
+    static String link, name, lastMessage;
+    static boolean host;
+    volatile boolean muted = true, loud, listening = true, running;
+    volatile int volume = 100;
+    volatile String error;
+    private AudioManager audio;
+    private Thread recorder, player;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    static boolean start(Context context, String invite, String user, int mode) {
+        if (active != null || link != null) return false;
+        link = Native.open(invite, user, mode);
+        if (link == null) return false;
+        host = invite.isEmpty();
+        name = user.isEmpty() ? "Ноу нейм" : user;
+        try {
+            context.startForegroundService(new Intent(context, CallService.class));
+            return true;
+        } catch (RuntimeException e) {
+            Native.leave();
+            link = null;
+            return false;
+        }
+    }
+
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (link == null || "leave".equals(i.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (running) return START_NOT_STICKY;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("voice", "Звонки", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent end = PendingIntent.getService(this, 1, new Intent(this, CallService.class).setAction("leave"), PendingIntent.FLAG_IMMUTABLE);
+        startForeground(1, new Notification.Builder(this, "voice")
+            .setContentTitle("Звонилка").setContentText("Открыта голосовая комната")
+            .setSmallIcon(R.drawable.voice).setOngoing(true).setContentIntent(open)
+            .addAction(new Notification.Action.Builder(null, "Выйти", end).build()).build());
+        audio = getSystemService(AudioManager.class);
+        audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        active = this;
+        running = true;
+        player = new Thread(this::play, "voice-out");
+        player.start();
+        main.post(this::watch);
+        return START_NOT_STICKY;
+    }
+
+    private void watch() {
+        if (!running) return;
+        try {
+            JSONObject state = new JSONObject(Native.state());
+            if (state.getBoolean("ended")) {
+                lastMessage = state.getString("route");
+                stopSelf();
+                return;
+            }
+            if (!muted && (state.getString("name").isEmpty() || state.getBoolean("micMuted"))) {
+                setMuted(true);
+                error="Связь прерывалась. Микрофон выключен";
+            }
+        } catch (Exception e) {
+            lastMessage = "Соединение завершено";
+            stopSelf();
+            return;
+        }
+        main.postDelayed(this::watch, 250);
+    }
+
+    void speaker(boolean enabled) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (!enabled) audio.clearCommunicationDevice();
+            else {
+                boolean ok = false;
+                for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
+                    if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        ok = audio.setCommunicationDevice(d);
+                        break;
+                    }
+                }
+                if (!ok) { error = "Динамик недоступен"; return; }
+            }
+        } else audio.setSpeakerphoneOn(enabled);
+        loud = enabled;
+    }
+
+    void setMuted(boolean value) {
+        if (value == muted) return;
+        muted = value;
+        Native.mute(value);
+        if (!value && (recorder == null || !recorder.isAlive())) {
+            recorder = new Thread(this::capture, "voice-in");
+            recorder.start();
+        }
+    }
+
+    private void capture() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+        AudioRecord mic = null;
+        try {
+            int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(2560, min));
+            mic.startRecording();
+            byte[] frame = new byte[640];
+            int pos = 0;
+            while (running && !muted) {
+                int n = mic.read(frame, pos, frame.length - pos, AudioRecord.READ_BLOCKING);
+                if (n <= 0) throw new IllegalStateException();
+                pos += n;
+                if (pos == frame.length) {
+                    if (running && !muted) Native.capture(frame);
+                    pos = 0;
+                }
+            }
+        } catch (RuntimeException e) {
+            if (running) { setMuted(true); error = "Микрофон недоступен"; }
+        } finally {
+            if (mic != null) mic.release();
+            Thread ended=Thread.currentThread();
+            main.post(() -> {
+                if (running && !muted && recorder == ended) {
+                    recorder = new Thread(this::capture, "voice-in");
+                    recorder.start();
+                }
+            });
+        }
+    }
+
+    private void play() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+        AudioTrack sink = null;
+        try {
+            int min = AudioTrack.getMinBufferSize(16000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            sink = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(Math.max(2560, min)).build();
+            byte[] frame = new byte[640];
+            sink.play();
+            while (running) {
+                if (!Native.play(frame)) { SystemClock.sleep(5); continue; }
+                if (!listening) continue;
+                int gain = volume;
+                if (gain != 100) {
+                    for (int j=0; j<640; j+=2) {
+                        int v = (frame[j]&255) | (frame[j+1]<<8);
+                        v = Math.min(32767, Math.max(-32768, v * gain / 100));
+                        frame[j] = (byte)v;
+                        frame[j+1] = (byte)(v >> 8);
+                    }
+                }
+                int pos=0;
+                while (running && pos<640) {
+                    int n=sink.write(frame,pos,640-pos,AudioTrack.WRITE_BLOCKING);
+                    if (n<=0) throw new IllegalStateException();
+                    pos+=n;
+                }
+            }
+        } catch (RuntimeException e) {
+            if (running) error="Выход звука недоступен";
+        } finally {
+            if (sink != null) sink.release();
+        }
+    }
+
+    @Override public void onDestroy() {
+        running = false;
+        main.removeCallbacksAndMessages(null);
+        Native.mute(true);
+        Native.leave();
+        if (audio != null) {
+            if (loud) speaker(false);
+            audio.setMode(AudioManager.MODE_NORMAL);
+        }
+        active = null;
+        link = null;
+        super.onDestroy();
+    }
+}

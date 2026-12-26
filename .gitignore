@@ -16,3 +16,7 @@ node_modules/
 .dev.vars*
 .env*
 transport/target/
+android/target/
+*.jks
+*.keystore
+*.p12

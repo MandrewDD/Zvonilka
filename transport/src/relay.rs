@@ -101,7 +101,7 @@ pub async fn pump(
 }
 
 pub fn pass(e: &Endpoint) -> Option<String> {
-    if e.policy.no_turn || (e.host && e.policy.guest_only_pass) {
+    if e.policy.mode != Mode::Auto || e.policy.no_turn || (e.host && e.policy.guest_only_pass) {
         return None;
     }
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);

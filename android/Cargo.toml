@@ -1,0 +1,17 @@
+[package]
+name = "zvonilka-android"
+version = "0.6.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+zvonilka-net = { path = "../transport" }
+serde_json = "1"
+
+[profile.release]
+strip = true
+opt-level = "s"

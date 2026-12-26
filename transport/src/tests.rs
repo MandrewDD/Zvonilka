@@ -146,3 +146,49 @@ fn silence() {
     }
     assert!(c.encode([0; 640], &mut out).is_none());
 }
+
+#[test]
+#[ignore]
+fn one_guest_disables_turn_for_both() {
+    // Even the host with a valid pilot pass must not allocate TURN.
+    for mode in [Mode::NoTurn, Mode::DirectOnly] {
+        let host = Internet::open(
+            None,
+            "host",
+            Policy {
+                no_direct: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let guest = Internet::start_with_mode(Some(&host.link), "guest", mode).unwrap();
+        host.mute(false);
+        guest.mute(false);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(if mode == Mode::DirectOnly { 9 } else { 4 }) {
+            host.input().push([66; 640]);
+            guest.input().push([66; 640]);
+            for client in [&host, &guest] {
+                let s = client.status();
+                if s.remote.is_some() {
+                    assert_eq!(s.mode, mode);
+                    assert_eq!(s.turn, "отключён");
+                    if mode == Mode::DirectOnly {
+                        assert_eq!(s.path, None);
+                        assert_eq!(s.sent + s.received, 0);
+                    }
+                }
+            }
+            sleep(Duration::from_millis(20));
+        }
+        for client in [&host, &guest] {
+            let s = client.status();
+            assert!(s.remote.is_some(), "{}", s.report());
+            if mode == Mode::DirectOnly {
+                assert!(s.reason.contains("Нет прямой"));
+            } else {
+                assert_eq!(s.path, Some(Path::WebSocket));
+            }
+        }
+    }
+}

@@ -25,7 +25,7 @@ struct Preferences {
     radio: bool,
     hotkey: String,
     internet: bool,
-    forward: bool,
+    connection: zvonilka_net::Mode,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -38,7 +38,7 @@ impl Default for Preferences {
             radio: false,
             hotkey: "Ё".into(),
             internet: true,
-            forward: false,
+            connection: zvonilka_net::Mode::Auto,
         }
     }
 }
