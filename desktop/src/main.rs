@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod account;
 mod audio;
 mod avatars;
 mod paint;
@@ -99,6 +100,7 @@ impl Preferences {
 
 #[derive(Default)]
 struct App {
+    account: account::Panel,
     prefs: Preferences,
     room: Option<Room>,
     settings: bool,
@@ -253,6 +255,7 @@ impl App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context) {
+        self.account.poll(ctx);
         let prev = self.prefs.clone();
         let was_capturing = self.editing_key;
         self.key(ctx);
@@ -303,20 +306,29 @@ impl App {
             }
         }
         self.tick_room(ctx);
+        self.social_tick(ctx);
         CentralPanel::default()
             .frame(Frame::NONE.fill(paint::BG))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 self.header(ui, r);
-                let body = Rect::from_min_max(r.min + vec2(28., 48.), r.max - vec2(28., 20.));
+                let mut body = Rect::from_min_max(r.min + vec2(28., 48.), r.max - vec2(28., 20.));
+                if !self.settings && !self.account.open && self.account.signed() {
+                    body = self.sidebar(ui, body);
+                }
                 if self.settings {
                     self.options(ui, body)
+                } else if self.account.open {
+                    self.account.ui(ui, body)
                 } else if self.room.is_some() {
                     self.call_ui(ui, body)
+                } else if self.account.signed() {
+                    self.lobby(ui, body)
                 } else {
                     self.home(ui, body)
                 }
             });
+        self.social_dialogs(ctx);
         if prev != self.prefs && !self.demo && self.prefs.save().is_err() {
             self.message("Не удалось сохранить настройки");
         }

@@ -11,6 +11,54 @@ public final class AudioProbe extends Instrumentation {
     public void onCreate(Bundle args){this.args=args;start();}
     public void onStart(){
         Bundle out=new Bundle();
+        if("true".equals(args.getString("account"))){
+            try{
+                if(!Native.accounts())throw new IllegalStateException("feature disabled");
+                android.content.Context ctx=getTargetContext();
+                android.content.SharedPreferences prefs=ctx.getSharedPreferences("account",0);
+                if(!prefs.getAll().isEmpty())throw new IllegalStateException("use clean emulator");
+                android.app.Activity activity=startActivitySync(new android.content.Intent()
+                    .setClassName(ctx,"org.zvonilka.app.MainActivity").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                try{
+                    Class<?> type=Class.forName("org.zvonilka.app.Account");
+                    java.lang.reflect.Constructor<?> ctor=type.getDeclaredConstructor(android.app.Activity.class);
+                    ctor.setAccessible(true);
+                    java.lang.reflect.Method save=type.getDeclaredMethod("save",String.class);
+                    java.lang.reflect.Method read=type.getDeclaredMethod("read");
+                    save.setAccessible(true);read.setAccessible(true);
+                    java.util.concurrent.atomic.AtomicReference<Object> holder=new java.util.concurrent.atomic.AtomicReference<>();
+                    runOnMainSync(()->{
+                        try{holder.set(ctor.newInstance(activity));}catch(Exception ignored){}
+                    });
+                    String sample=java.util.UUID.randomUUID().toString();
+                    save.invoke(holder.get(),sample);
+                    if(prefs.getAll().toString().contains(sample)||!sample.equals(read.invoke(holder.get())))throw new IllegalStateException();
+                    out.putString("account","Android Keystore OK");
+                    prefs.edit().clear().commit();
+                    Class<?> social=Class.forName("org.zvonilka.app.Social");
+                    java.lang.reflect.Method notify=social.getDeclaredMethod("notify",android.content.Context.class,org.json.JSONArray.class);
+                    notify.setAccessible(true);
+                    android.app.NotificationManager nm=ctx.getSystemService(android.app.NotificationManager.class);
+                    org.json.JSONArray inbox=new org.json.JSONArray().put(new JSONObject().put("name","Test").put("ttl",20));
+                    notify.invoke(null,ctx,inbox);
+                    SystemClock.sleep(300);
+                    if(nm.getActiveNotifications().length!=1)throw new IllegalStateException("missing invitation");
+                    notify.invoke(null,ctx,new org.json.JSONArray());
+                    SystemClock.sleep(300);
+                    if(nm.getActiveNotifications().length!=0)throw new IllegalStateException("stale invitation");
+                    out.putString("notifications","show and cancel OK");
+                    JSONObject request=new JSONObject().put("op","me").put("token",sample.replace("-","")+sample.replace("-",""));
+                    JSONObject result=new JSONObject(Native.account(request.toString()));
+                    if(!"signed_out".equals(result.optString("kind")))throw new IllegalStateException("account network");
+                    out.putString("https","session check OK");
+                }finally{
+                    prefs.edit().clear().commit();
+                    runOnMainSync(activity::finish);
+                }
+                finish(-1,out);
+            }catch(Exception e){out.putString("error",e.toString());finish(0,out);}
+            return;
+        }
         int heard=0;
         try {
             int count=Integer.parseInt(args.getString("count","2"));

@@ -80,6 +80,8 @@ pub extern "system" fn Java_org_zvonilka_app_Native_state(env: JNIEnv, _: JClass
     let s = room.net.status();
     let peers = room.net.participants();
     let text = json!({
+        "pairs":room.net.encounters(),
+        "room":if room.net.host{zvonilka_net::account::room_id(&room.net.link)}else{String::new()},
         "owner":peers.iter().find(|p|p.owner).map(|p|p.name.as_str()).unwrap_or(""),
         "peers":peers.iter().map(|p|json!({"id":p.id,"name":p.name,"muted":p.muted,"route":p.state.label(),"volume":p.volume,"received":p.state.received,"level":p.bars.iter().copied().fold(0f32,f32::max)})).collect::<Vec<_>>(),
         "name":s.remote.as_ref().map(|r|r.0.as_str()).unwrap_or(""),
@@ -213,4 +215,24 @@ pub extern "system" fn Java_org_zvonilka_app_Native_networkChanged(_: JNIEnv, _:
     {
         r.net.network_changed();
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_accounts(_: JNIEnv, _: JClass) -> jboolean {
+    zvonilka_net::account::enabled() as jboolean
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_account(
+    mut env: JNIEnv,
+    _: JClass,
+    input: JString,
+) -> jstring {
+    let request = env
+        .get_string(&input)
+        .ok()
+        .map(String::from)
+        .and_then(|s| serde_json::from_str::<zvonilka_net::account::Request>(&s).ok());
+    request
+        .and_then(|r| serde_json::to_string(&r.run()).ok())
+        .map_or(std::ptr::null_mut(), |s| string(&env, &s))
 }

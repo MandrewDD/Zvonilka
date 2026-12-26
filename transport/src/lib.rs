@@ -3,6 +3,7 @@
 mod group;
 mod quic;
 pub use group::{Participant, SessionJournal};
+pub mod account;
 mod https;
 mod ice;
 mod journal;
@@ -65,6 +66,7 @@ impl Mode {
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     peer: Option<Peer>,
+    meeting: Option<account::Meeting>,
     full: bool,
     pub iroh: &'static str,
     metrics: journal::Metrics,

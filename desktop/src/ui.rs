@@ -47,6 +47,29 @@ impl App {
             }
             icon(ui, kind, area.center(), 13., LIGHT);
         }
+        if !self.demo && r.width() >= 409. {
+            text(
+                ui,
+                pos2(154., 24.),
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                12.,
+                false,
+                DIM,
+            );
+            if label_button(
+                ui,
+                rect(201., 6., 88., 36.),
+                "Обновить",
+                "update",
+                Color32::TRANSPARENT,
+                12.,
+            )
+            .clicked()
+                && self.room.is_none()
+            {
+                self.check_update();
+            }
+        }
         if !max {
             resize(ui, r);
         }
@@ -57,7 +80,24 @@ impl App {
         }
         let (x, w) = (r.left(), r.width());
         let top = r.top() + ((r.height() - 272.) / 2.).max(4.);
-        text(ui, pos2(x, top + 10.), "Имя пользователя", 14., false, INK);
+        if zvonilka_net::account::enabled() && !self.demo {
+            text(ui, pos2(x, top + 10.), "Временный ник", 14., false, INK);
+            text(ui, pos2(x + 121., top + 10.), "или", 13., false, DIM);
+            if label_button(
+                ui,
+                rect(x + 153., top - 6., w - 153., 31.),
+                "Войти в аккаунт",
+                "",
+                Color32::TRANSPARENT,
+                14.,
+            )
+            .clicked()
+            {
+                self.account.show();
+            }
+        } else {
+            text(ui, pos2(x, top + 10.), "Имя пользователя", 14., false, INK);
+        }
         let name_area = rect(x, top + 27., w, 49.);
         face(ui, name_area, c(0x18181b));
         icon(
@@ -113,6 +153,9 @@ impl App {
         let status = self.status();
         if !status.is_empty() {
             limited(ui, rect(x, footer - 53., w, 30.), status, 12.5, false, DIM);
+        }
+        if !self.demo && ui.max_rect().width() >= 409. {
+            return;
         }
         let build = rect(x, footer - 18., 131., 36.);
         if self.demo
@@ -261,6 +304,26 @@ impl App {
                         let (rect, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
                         member(ui, rect, m, i, self.shot == 3 && i == 0);
+                        if !m.me && self.account.signed() && m.id > 0 {
+                            let name =
+                                rect.with_max_x((rect.right() - 158.).max(rect.left() + 34.));
+                            let res = ui
+                                .interact(name, Id::new(("person", m.id)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if res.clicked() || res.secondary_clicked() {
+                                self.account.menu = self
+                                    .account
+                                    .data
+                                    .people
+                                    .iter()
+                                    .find(|p| p.slot == m.id)
+                                    .cloned();
+                                if self.account.menu.is_none() {
+                                    self.account.message =
+                                        Some("Аккаунт пока не подтверждён в комнате".into());
+                                }
+                            }
+                        }
                     }
                 });
         });
@@ -384,22 +447,7 @@ fn member(ui: &mut Ui, r: Rect, m: &mut Member, i: usize, show_slider: bool) {
         );
         x += 27.;
     }
-    let (color, bits) = crate::avatars::ART[i % 6];
-    for (n, &b) in bits.iter().enumerate() {
-        if b == b'0' {
-            continue;
-        }
-        fill(
-            ui,
-            rect(
-                x + 4. + (n % 10) as f32 * 2.5,
-                y - 12. + (n / 10) as f32 * 2.5,
-                2.5,
-                2.5,
-            ),
-            if b == b'1' { c(color) } else { c(0xf5f5f5) },
-        );
-    }
+    avatar(ui, i, x, y, 2.5);
     let right = r.right();
     let px = right - 12.;
     let speaking = !m.muted && m.level > 0.015;
@@ -512,5 +560,24 @@ fn resize(ui: &Ui, r: Rect) {
     if ui.input(|i| i.pointer.primary_pressed()) {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::BeginResize(dir));
+    }
+}
+
+pub(crate) fn avatar(ui: &Ui, i: usize, x: f32, y: f32, scale: f32) {
+    let (color, bits) = crate::avatars::ART[i % 6];
+    for (n, &b) in bits.iter().enumerate() {
+        if b == b'0' {
+            continue;
+        }
+        fill(
+            ui,
+            rect(
+                x + 4. + (n % 10) as f32 * scale,
+                y - scale * 4.5 + (n / 10) as f32 * scale,
+                scale,
+                scale,
+            ),
+            if b == b'1' { c(color) } else { c(0xf5f5f5) },
+        );
     }
 }

@@ -9,8 +9,9 @@ import org.json.JSONObject;
 
 public final class CallService extends Service {
     static volatile CallService active;
-    static String link, name, lastMessage;
-    static boolean host;
+    static volatile String link;
+    static String name, lastMessage;
+    static volatile boolean host;
     volatile boolean muted = true, loud, listening = true, running;
     private final android.net.ConnectivityManager.NetworkCallback networks = new android.net.ConnectivityManager.NetworkCallback(){
         private android.net.Network current;
@@ -91,6 +92,7 @@ public final class CallService extends Service {
             stopSelf();
             return;
         }
+        Social.tick(this,false);
         main.postDelayed(this::watch, 250);
     }
 
@@ -201,6 +203,7 @@ public final class CallService extends Service {
         }
         active = null;
         link = null;
+        Social.tick(this,true);
         super.onDestroy();
     }
 }

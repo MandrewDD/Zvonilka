@@ -12,6 +12,7 @@ pub enum Signal {
     Diag(journal::Message),
     Limits(Mode),
     Info(String, bool),
+    Meet(String),
     Auth(u32, String, String),
     Candidate(u32, String),
     Ticket(String),
@@ -306,6 +307,16 @@ impl Context {
         let (turn, trx) = mpsc::channel(64);
         let mut turn_rx = Some(trx);
         let mut stats = self.status.borrow().clone();
+        stats.meeting = None;
+        let mut nonce = [0u8; 16];
+        if account::enabled() && getrandom::fill(&mut nonce).is_ok() {
+            let mine = account::hex(&nonce);
+            lanes[WS].control(&mut ch, &Signal::Meet(mine.clone()));
+            stats.meeting = Some(account::Meeting {
+                mine,
+                other: String::new(),
+            });
+        }
         let http = stats.signal == "HTTPS";
         if !e.policy.no_direct {
             stats.stages[0] = Stage::Init;
@@ -567,6 +578,9 @@ impl Context {
                                 if mode!=Mode::Auto{pass=None;stats.turn="отключён";}
                                 if mode==Mode::DirectOnly{call.lost(me,remote,Path::WebSocket);}
                             },
+                            Signal::Meet(other) if i==WS && other.len()==32 && other.bytes().all(|b|b.is_ascii_hexdigit())=>{
+                                if let Some(m)=stats.meeting.as_mut() && m.other.is_empty(){m.other=other;}
+                            }
                             Signal::Info(name,can_turn) if i==WS&&peer_pass.is_none()=>{
                                 peer_pass=Some(can_turn);
                                 stats.remote=Some((display_name(&name),true));

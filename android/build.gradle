@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' version '8.9.2' }
+layout.buildDirectory = file('../artifacts/android/gradle')
+def config = file(System.getenv('ZVONILKA_FIREBASE') ?: "${System.getenv('LOCALAPPDATA')}/Zvonilka-Rust/firebase/google-services.json")
+def fb = new groovy.json.JsonSlurper().parse(config)
+def app = fb.client.find { it.client_info.android_client_info.package_name == 'org.zvonilka.app' }
+assert app && fb.project_info.project_id == 'zvonilka-d9cda'
+def staging = findProperty('staging') ?: '../artifacts/android/staging'
+android {
+    namespace 'org.zvonilka.app'
+    compileSdk 35
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'org.zvonilka.app'
+        minSdk 26
+        targetSdk 35
+        resValue 'string', 'google_app_id', app.client_info.mobilesdk_app_id
+        resValue 'string', 'gcm_defaultSenderId', fb.project_info.project_number
+        resValue 'string', 'google_api_key', app.api_key[0].current_key
+        resValue 'string', 'project_id', fb.project_info.project_id
+    }
+    sourceSets.main {
+        manifest.srcFile 'AndroidManifest.xml'
+        java.srcDirs = ['java','push']
+        res.srcDirs = ['res']
+        assets.srcDirs = ["$staging/assets"]
+        jniLibs.srcDirs = ["$staging/lib"]
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        jniLibs.keepDebugSymbols += ['**/*.so']
+    }
+}
+dependencies { implementation 'com.google.firebase:firebase-messaging:24.1.1' }

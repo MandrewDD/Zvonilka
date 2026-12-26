@@ -21,3 +21,6 @@ android/target/
 *.jks
 *.keystore
 *.p12
+
+.gradle/
+google-services.json

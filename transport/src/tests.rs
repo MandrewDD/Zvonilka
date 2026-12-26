@@ -424,7 +424,7 @@ fn journal_one_way_and_revoke_during_call() {
 
 // In-process rendezvous only. Real TCP sockets, Noise, ICE, QUIC,
 // Opus and the production room manager on every simulated device.
-fn rendezvous() -> (std::net::SocketAddr, CancellationToken) {
+pub(crate) fn rendezvous() -> (std::net::SocketAddr, CancellationToken) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{
         accept_hdr_async,

@@ -1,4 +1,4 @@
-param([ValidateSet(0,1,2)][int]$Mode = 0,[switch]$SkipInstall,[ValidateSet(2,3)][int]$Count=2)
+param([ValidateSet(0,1,2)][int]$Mode = 0,[switch]$SkipInstall,[ValidateSet(2,3)][int]$Count=2,[switch]$Account)
 $ErrorActionPreference='Stop'
 if ($env:ANDROID_SERIAL -notmatch '^emulator-[0-9]+$') { throw 'Select a test emulator first' }
 Set-Location "$PSScriptRoot/../.."
@@ -27,6 +27,13 @@ if (!$SkipInstall) {
     & ./android/Sign.ps1 $build "$tmp\aligned.apk" "$tmp\signed.apk"
     adb install --no-incremental -r "$tmp\signed.apk"
     if($LASTEXITCODE){throw 'install test'}
+}
+if($Account){
+    adb shell pm grant org.zvonilka.app android.permission.POST_NOTIFICATIONS
+    $result=adb shell am instrument -w -e account true org.zvonilka.test/org.zvonilka.app.AudioProbe
+    $result
+    if (!($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Account test failed'}
+    return
 }
 $exe="$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\examples\android_call.exe"
 $p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""","""$tmp\assets\test.pcm""","$Count" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"

@@ -49,7 +49,8 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("voice",MODE_PRIVATE);
-        if(state!=null) pending=state.getString("pending");
+        if(state!=null){pending=state.getString("pending");inviteTarget=state.getString("target");}
+        Social.subscribe(this);
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
         ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true);
@@ -67,9 +68,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
-        out.putString("pending",pending);
+        out.putString("pending",pending);out.putString("target",inviteTarget);
     }
-    @Override protected void onResume(){super.onResume();visible=true;refresh();showUpdateResult();}
+    @Override protected void onResume(){super.onResume();visible=true;Social.tick(this,true);refresh();showUpdateResult();}
     @Override protected void onPause(){visible=false;timer.removeCallbacksAndMessages(null);super.onPause();}
     private void header(){
         content.removeAllViews();
@@ -92,7 +93,13 @@ public final class MainActivity extends Activity {
         room=false;
         header();
         space();
-        label("Имя пользователя",15,FG,30);
+        signed=Social.signed(this);
+        TextView login=label(Native.accounts()?"Временный ник     или     Войти в аккаунт":"Имя пользователя",15,FG,30);
+        if(signed)login.setVisibility(View.GONE);
+        if(Native.accounts())login.setOnClickListener(v->{
+            prefs.edit().putString("name",name.getText().toString().trim()).apply();
+            new Account(this).show();
+        });
         name=new EditText(this);
         name.setSingleLine(); name.setTextSize(18); name.setTextColor(FG); name.setHintTextColor(DIM);
         name.setHint("Ноу нейм"); name.setBackgroundColor(0xff19191d);
@@ -101,8 +108,11 @@ public final class MainActivity extends Activity {
         name.setText(prefs.getString("name",""));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(54));lp.topMargin=dp(10);
         content.addView(name,lp);
+        if(signed)name.setVisibility(View.GONE);
+        socialSection();
         action("＋   Создать комнату",LIGHT,24,v->begin(""));
         action("↪   Войти в комнату",PANEL,10,v->join());
+
         space();
         modeLabel=label("",14,FG,24);
         modeLabel.setGravity(Gravity.CENTER_VERTICAL);
@@ -291,11 +301,14 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1);
             return;
         }
+        String target=inviteTarget;inviteTarget=null;
         if(!CallService.start(this,link,prefs.getString("name",""),prefs.getInt("mode",0))){
             toast("Проверьте ссылку и повторите попытку");return;
         }
         showRoom();
-        if(link.isEmpty()) copy(CallService.link,"Ссылка скопирована");
+        if(link.isEmpty()&&target!=null)command("invite",target,0);
+        else if(link.isEmpty())copy(CallService.link,"Ссылка скопирована");
+        Social.tick(this,true);
         if(Build.VERSION.SDK_INT>=33 && !prefs.getBoolean("notificationAsked",false)){
             prefs.edit().putBoolean("notificationAsked",true).apply();
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
@@ -306,7 +319,7 @@ public final class MainActivity extends Activity {
         if(code!=1)return;
         String invite=pending; pending=null;
         if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && invite!=null)begin(invite);
-        else toast("Для звонков нужен доступ к микрофону");
+        else{inviteTarget=null;toast("Для звонков нужен доступ к микрофону");}
     }
     private LinearLayout people;
     private void participants(org.json.JSONArray list)throws org.json.JSONException{
@@ -333,6 +346,7 @@ public final class MainActivity extends Activity {
                 people.addView(row,i);
             }
             TextView name=(TextView)row.getChildAt(0);
+            if(signed)name.setOnClickListener(v->participant(id));
             double level=p.getDouble("level");
             name.setText(p.getString("name")+(p.getBoolean("muted")?"   ·   микрофон выкл.":"  "+"▏▎▍▌▋▊▉█".substring(0,(int)(level*8))));
             name.setTextColor(level>0.97?0xffff9a9a:FG);
@@ -341,7 +355,7 @@ public final class MainActivity extends Activity {
         while(people.getChildCount()>list.length())people.removeViewAt(list.length());
     }
     private void showRoom(){
-        room=true;header();
+        room=true;signed=Social.signed(this);header();
         title=action("Комната",Color.TRANSPARENT,26,v->{
             if(CallService.link!=null)copy(CallService.link,"Ссылка скопирована");
         });
@@ -352,6 +366,7 @@ public final class MainActivity extends Activity {
         people=new LinearLayout(this);
         people.setOrientation(LinearLayout.VERTICAL);
         content.addView(people,new LinearLayout.LayoutParams(-1,-2));
+        socialSection();
         space();
         TextView report=action("Копировать отчёт",Color.TRANSPARENT,10,v->{
             try{copy(new JSONObject(Native.state()).getString("report"),"Отчёт скопирован");}
@@ -371,6 +386,11 @@ public final class MainActivity extends Activity {
     }
     private void refresh(){
         if(room && CallService.link==null)home();
+        if(signed!=Social.signed(this))accountChanged();
+        if(signed){
+            Social.tick(this,false);
+            if(lastView!=Social.current())renderSocial();
+        }
         CallService c=CallService.active;
         if(room && c!=null)try{
             JSONObject state=new JSONObject(Native.state());
@@ -394,5 +414,143 @@ public final class MainActivity extends Activity {
             if(c.error!=null){toast(c.error);c.error=null;}
         }catch(Exception e){if(CallService.link==null)home();}
         timer.postDelayed(this::refresh,200);
+    }
+
+    private LinearLayout social;
+    private JSONObject lastView;
+    private boolean signed,expanded;
+    private String inviteTarget;
+    void accountChanged(){
+        Social.reset(this);
+        Social.subscribe(this);
+        Social.tick(this,true);
+        if(room)showRoom();else home();
+        if(signed&&Build.VERSION.SDK_INT>=33&&!prefs.getBoolean("notificationAsked",false)){
+            prefs.edit().putBoolean("notificationAsked",true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
+        }
+    }
+    void socialResult(String message,String link){
+        runOnUiThread(()->{
+            if(isDestroyed()||isFinishing())return;
+            if(!message.isEmpty())toast(message);
+            if(!room&&!link.isEmpty())begin(link);
+        });
+    }
+    private void socialSection(){
+        if(!signed)return;
+        social=new LinearLayout(this);
+        social.setOrientation(LinearLayout.VERTICAL);
+        content.addView(social,new LinearLayout.LayoutParams(-1,-2));
+        renderSocial();
+    }
+    private TextView item(LinearLayout parent,String text,int weight,View.OnClickListener click){
+        TextView t=new TextView(this);
+        t.setText(text);t.setTextColor(FG);t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setTextSize(16);t.setGravity(weight==0?Gravity.CENTER:Gravity.CENTER_VERTICAL);
+        t.setOnClickListener(click);
+        parent.addView(t,new LinearLayout.LayoutParams(weight==0?dp(48):0,dp(46),weight));
+        return t;
+    }
+    private LinearLayout line(){
+        LinearLayout row=new LinearLayout(this);social.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        return row;
+    }
+    private void renderSocial(){
+        lastView=Social.current();
+        social.removeAllViews();
+        String nick=lastView==null?"":lastView.optString("name","");
+        if(!nick.isEmpty()&&!room){
+            name.setText(nick);
+            prefs.edit().putString("name",nick).apply();
+        }
+        if(!room)item(line(),(nick.isEmpty()?"Аккаунт":nick)+"   ⌄",1,v->profile());
+        if(lastView==null){item(line(),"Нет связи с контактами",1,v->Social.tick(this,true));return;}
+        org.json.JSONArray inbox=lastView.optJSONArray("invites");
+        if(inbox!=null)for(int i=0;i<inbox.length();i++){
+            JSONObject inv=inbox.optJSONObject(i);
+            LinearLayout row=line();row.setBackgroundColor(0xff20492d);
+            item(row,"  "+inv.optString("name"),1,v->menu(inv.optString("sender"),inv.optString("name"),0));
+            item(row,"×",0,v->command("decline",inv.optString("id"),0)).setContentDescription("Отклонить");
+            item(row,"↪",0,v->{
+                if(room)toast("Сначала выйдите из текущей комнаты");
+                else command("accept",inv.optString("id"),0);
+            }).setContentDescription("Войти");
+        }
+        org.json.JSONArray book=lastView.optJSONArray("contacts");
+        if(book==null)return;
+        item(line(),"Контакты   "+(expanded?"⌃":"⌄"),1,v->{expanded=!expanded;renderSocial();}).setTextColor(DIM);
+        if(!expanded)return;
+        for(int i=0;i<book.length();i++){
+            JSONObject p=book.optJSONObject(i);
+            String id=p.optString("id"),label=p.optString("name");
+            LinearLayout row=line();
+            item(row,label+(p.optInt("blocked")==1?"   ·   блок":""),1,v->{
+                if(p.optInt("contact")==0||room)menu(id,label,0);
+                else new AlertDialog.Builder(this).setTitle(label).setMessage("Чат")
+                    .setPositiveButton("Создать комнату",(d,k)->invite(id)).setNegativeButton("Назад",null).show();
+            });
+            item(row,"•••",0,v->menu(id,label,0)).setContentDescription("Меню контакта");
+        }
+        if(book.length()==0)item(line(),"Добавление доступно в звонке",1,v->{}).setTextColor(DIM);
+    }
+    private void profile(){
+        new AlertDialog.Builder(this).setItems(new String[]{"Изменить ник","Аккаунт"},(d,i)->{
+            if(i==1){new Account(this).show();return;}
+            EditText field=new EditText(this);
+            field.setSingleLine();field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
+            field.setText(name.getText());
+            new AlertDialog.Builder(this).setTitle("Ник").setView(field)
+                .setPositiveButton("Сохранить",(dialog,k)->command("rename",field.getText().toString().trim(),0))
+                .setNegativeButton("Отмена",null).show();
+        }).show();
+    }
+    private void participant(int slot){
+        org.json.JSONArray people=lastView==null?null:lastView.optJSONArray("people");
+        if(people!=null)for(int j=0;j<people.length();j++){
+            JSONObject p=people.optJSONObject(j);
+            if(p.optInt("slot")==slot){menu(p.optString("id"),p.optString("name"),slot);return;}
+        }
+        toast("Аккаунт пока не подтверждён в комнате");
+    }
+    private void invite(String id){
+        if(!room){inviteTarget=id;begin("");}
+        else if(CallService.host)command("invite",id,0);
+        else toast("Приглашать может создатель комнаты");
+    }
+    private void menu(String id,String label,int slot){
+        org.json.JSONArray list=lastView==null?null:lastView.optJSONArray("contacts");
+        boolean added=false,blocked=false;
+        if(list!=null)for(int i=0;i<list.length();i++){
+            JSONObject p=list.optJSONObject(i);
+            if(id.equals(p.optString("id"))){added=p.optInt("contact")==1;blocked=p.optInt("blocked")==1;}
+        }
+        java.util.ArrayList<String> choices=new java.util.ArrayList<>();
+        if(added){
+            if(!room||CallService.host)choices.add(room?"Пригласить в комнату":"Создать комнату");
+            choices.add("Удалить контакт");
+        }else if(slot>0)choices.add("Добавить контакт");
+        choices.add(blocked?"Разблокировать":"Заблокировать приглашения");
+        new AlertDialog.Builder(this).setTitle(label).setItems(choices.toArray(new String[0]),(d,i)->{
+            switch(choices.get(i)){
+                case "Добавить контакт":command("add",id,slot);break;
+                case "Удалить контакт":
+                    new AlertDialog.Builder(this).setMessage("Удалить «"+label+"» из контактов?")
+                        .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,k)->command("remove",id,0)).show();break;
+                case "Разблокировать":command("unblock",id,0);break;
+                case "Заблокировать приглашения":command("block",id,0);break;
+                default:invite(id);
+            }
+        }).show();
+    }
+    private void command(String action,String value,int slot){
+        try{
+            JSONObject op=new JSONObject().put("action",action);
+            if(action.equals("rename"))op.put("name",value);
+            else if(action.equals("accept")||action.equals("decline"))op.put("id",value);
+            else op.put("target",value).put("slot",slot);
+            if(action.equals("invite"))op.put("link",CallService.link);
+            Social.submit(this,op,this);
+        }catch(Exception e){toast("Повторите позже");}
     }
 }

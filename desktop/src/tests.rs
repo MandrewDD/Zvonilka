@@ -25,7 +25,16 @@ impl UiTest {
         self.time += 0.1;
         let _ = self.ctx.run(
             RawInput {
-                screen_rect: Some(paint::rect(0., 0., 414., self.height)),
+                screen_rect: Some(paint::rect(
+                    0.,
+                    0.,
+                    if self.app.account.signed() {
+                        685.
+                    } else {
+                        414.
+                    },
+                    self.height,
+                )),
                 events,
                 time: Some(self.time),
                 ..Default::default()
@@ -153,4 +162,32 @@ fn transport_selection_and_legacy_preferences() {
     assert!(t.app.prefs.analytics);
     t.click(75., 517.);
     assert_eq!(t.app.prefs.connection, Mode::Auto);
+}
+
+#[test]
+fn optional_account_returns_to_guest_home() {
+    let mut t = UiTest::new();
+    t.app.prefs.name = "Гость".into();
+    t.app.account.open = true;
+    t.frame(vec![]);
+    t.click(145., 267.);
+    t.frame(vec![Event::Text("guest@example.org".into())]);
+    assert_eq!(t.app.prefs.name, "Гость");
+    t.click(184., 425.);
+    assert!(!t.app.account.open);
+    t.click(192., 296.);
+    assert!(t.app.room.is_some());
+}
+
+#[test]
+fn signed_in_sidebar_selects_contact_and_menu_without_calling() {
+    let mut t = UiTest::new();
+    t.app.account.fixture();
+    t.frame(vec![]);
+    t.click(65., 146.);
+    assert!(t.app.account.selection.is_some());
+    assert!(t.app.room.is_none());
+    t.click(158., 146.);
+    assert!(t.app.account.menu.is_some());
+    assert!(t.app.room.is_none());
 }

@@ -11,6 +11,8 @@ final class Native {
     static native void init(android.content.Context application);
     static native void share(boolean enabled);
     static native String journal();
+    static native boolean accounts();
+    static native String account(String request);
     static native void mute(boolean muted);
     static native void capture(byte[] pcm);
     static native boolean play(byte[] pcm);
