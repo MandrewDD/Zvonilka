@@ -133,9 +133,10 @@ fn play<T: SizedSample + FromSample<f32>>(
 ) -> Option<Stream> {
     let (rate, channels) = (c.sample_rate.0, c.channels as usize);
     let (mut data, mut scale, mut off, mut phase) = ([0; SIZE], 1f32, SIZE, 0u32);
-    // Leave 40 ms of playout slack at the start of each talk spurt.
+    // Network timing is handled before mixing. Prime one hardware frame
+    // only on cold start or after a genuine pause.
     let mut warmup = 0;
-    let mut starved = true;
+    let mut idle = rate;
     d.build_output_stream(
         c,
         move |samples: &mut [T], _| {
@@ -147,16 +148,16 @@ fn play<T: SizedSample + FromSample<f32>>(
                         rx.try_recv().ok()
                     };
                     let Some(next) = next else {
-                        starved = true;
+                        idle = idle.saturating_add(1);
                         frame.fill(T::from_sample(0.));
                         continue;
                     };
                     (data, scale) = next;
                     off = 0;
-                    if starved && source.is_some() {
-                        warmup = rate / 25;
-                        starved = false;
+                    if idle >= rate / 5 && source.is_some() {
+                        warmup = rate / 50;
                     }
+                    idle = 0;
                 }
                 if warmup > 0 {
                     warmup -= 1;

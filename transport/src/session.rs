@@ -278,9 +278,10 @@ impl Context {
         let e = &self.local;
         let me = e.key.public();
         let mut call = Call::from_owner(e.owner, e.id);
-        let Ok(mut codec) = media::Codec::new() else {
+        let Ok(playout) = playout::Playout::new() else {
             return false;
         };
+        *self.out.lock().unwrap() = Some(playout);
         if !call.admit(if e.host { remote } else { me }) {
             return false;
         }
@@ -475,8 +476,9 @@ impl Context {
                             relay::request(e.room.clone(),token,events.clone(),stop.clone());
                         }else if peer_pass==Some(false){stats.turn="нет доступа";}
                     }
-                    stats.metrics.gaps=codec.gaps;
-                    stats.metrics.late=codec.late;
+                    if let Some(playout)=self.out.lock().unwrap().as_ref(){
+                        playout.metrics(&mut stats.metrics);
+                    }
                     self.journal.record(&stats,muted);
                     self.status.send_replace(stats.clone());
                     let index=PATHS.iter().position(|p|Some(*p)==stats.path).unwrap_or(WS);
@@ -541,9 +543,8 @@ impl Context {
                         if *kind==4{
                             if path==Path::WebSocket&&(http||mode==Mode::DirectOnly||e.policy.no_wss_media){continue}
                             if let Ok(bytes)=ch.receive(&call,Instant::now(),packet,&mut buffer)
-                            &&let Some(frame)=codec.decode(bytes){
+                            &&self.out.lock().unwrap().as_mut().is_some_and(|b|b.push(bytes,Instant::now())){
                                 stats.received+=1;
-                                if self.out.try_send(frame).is_err(){stats.metrics.playback_drops+=1;}
                             }else{stats.metrics.rejected_audio+=1;}
                             continue
                         }

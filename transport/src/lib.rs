@@ -11,6 +11,7 @@ mod ice;
 mod journal;
 pub use journal::Journal;
 mod media;
+mod playout;
 mod recovery;
 mod relay;
 mod session;
@@ -110,7 +111,7 @@ impl Status {
     }
     pub fn report(&self) -> String {
         format!(
-            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nICE — инициатор {}, последняя попытка собеседника {}, подтверждено адресов {}, потерь прямой связи {}\nIroh — {} · RTT ICE / Iroh {} / {} мс · таймауты {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nICE — инициатор {}, последняя попытка собеседника {}, подтверждено адресов {}, потерь прямой связи {}\nIroh — {} · RTT ICE / Iroh {} / {} мс · таймауты {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nБуфер · цель {} мс · опоздали {} · попыток FEC {} · PLC {}\nПовторов соединения {}",
             self.mode.label(),
             self.signal,
             if self.last_error.is_empty() {
@@ -137,6 +138,10 @@ impl Status {
             self.turn,
             self.sent,
             self.received,
+            self.metrics.buffer_ms,
+            self.metrics.late,
+            self.metrics.fec_attempts,
+            self.metrics.plc,
             self.retries
         )
     }
@@ -272,7 +277,7 @@ struct Context {
     status: watch::Sender<Status>,
     audio: Arc<Audio>,
     mic: mpsc::Receiver<Arc<Vec<u8>>>,
-    out: std::sync::mpsc::SyncSender<Block>,
+    out: playout::Shared,
     stop: CancellationToken,
 }
 impl Internet {

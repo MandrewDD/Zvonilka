@@ -102,7 +102,11 @@ struct Changes {
     peer_muted: Option<bool>,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Metrics {
+    pub buffer_ms: u8,
+    pub fec_attempts: u32,
+    pub plc: u32,
     pub rtt_ms: [Option<u32>; 4],
     pub timeouts: [u32; 4],
     pub gaps: u64,
@@ -468,7 +472,7 @@ impl Journal {
         .unwrap()
     }
 }
-const VERSION: [u8; 3] = [0, 7, 0];
+const VERSION: [u8; 3] = [0, 9, 1];
 
 #[cfg(test)]
 mod tests {
@@ -562,6 +566,9 @@ mod tests {
             playback_drops: u64::MAX,
             send_drops: u64::MAX,
             rejected_audio: u64::MAX,
+            buffer_ms: 120,
+            fec_attempts: u32::MAX,
+            plc: u32::MAX,
         };
         e.sent = u64::MAX;
         e.received = e.sent;

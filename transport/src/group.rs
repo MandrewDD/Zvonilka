@@ -252,7 +252,7 @@ struct Leg {
     id: u32,
     state: watch::Receiver<Status>,
     input: mpsc::Sender<Arc<Vec<u8>>>,
-    output: std::sync::mpsc::Receiver<Block>,
+    output: playout::Shared,
     stop: CancellationToken,
     bars: [f32; 5],
     log: SessionJournal,
@@ -303,7 +303,7 @@ impl Manager {
             ..Default::default()
         });
         let (input, mic) = mpsc::channel(5);
-        let (out, output) = std::sync::mpsc::sync_channel(7);
+        let output = playout::Shared::default();
         let journal = Journal::new(local.host);
         self.journal.add(id, journal.clone());
         let stop = self.stop.child_token();
@@ -312,7 +312,7 @@ impl Manager {
             mesh,
             journal,
             mic,
-            out,
+            out: output.clone(),
             audio: self.audio.clone(),
             status,
             stop: stop.clone(),
@@ -494,6 +494,7 @@ impl Manager {
             let mut active = Vec::with_capacity(legs.len());
             let mut mix = [0i32; SAMPLES];
             let mut heard = false;
+            let tick_at = Instant::now();
             let mut gains = self.view.gains.lock().unwrap();
             gains.retain(|id, _| legs.values().any(|l| l.id == *id));
             for (&p, l) in &mut legs {
@@ -502,7 +503,13 @@ impl Manager {
                 for bar in &mut l.bars {
                     *bar *= 0.82;
                 }
-                if let Ok(frame) = l.output.try_recv() {
+                if let Some(frame) = l
+                    .output
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .and_then(|b| b.render(tick_at))
+                {
                     heard = true;
                     for (i, s) in frame.chunks_exact(2).enumerate() {
                         let x = i16::from_le_bytes([s[0], s[1]]) as i32;

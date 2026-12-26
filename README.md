@@ -2,7 +2,7 @@
 
 [Windows x64](https://github.com/MandrewDD/Zvonilka/releases/latest/download/Zvonilka.exe) · [Android 8+](https://github.com/MandrewDD/Zvonilka/releases/latest/download/Zvonilka.apk)
 
-**Звонилка 0.9.0** поддерживает голосовые звонки до 10 устройств одновременно. На Windows и Android у всех участников нажмите **Обновить**. На Android подтвердите установку. Для первого запуска скачайте EXE или APK по ссылкам выше.
+**Звонилка 0.9.1** поддерживает голосовые звонки до 10 устройств одновременно. На Windows и Android у всех участников нажмите **Обновить**. На Android подтвердите установку. Для первого запуска скачайте EXE или APK по ссылкам выше.
 
 ### Постоянные комнаты
 

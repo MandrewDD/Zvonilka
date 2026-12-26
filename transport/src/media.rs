@@ -14,6 +14,10 @@ impl Codec {
     pub fn new() -> Fallible<Self> {
         let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
         encoder.set_bitrate(Bitrate::Bits(40_000))?;
+        // Keep 20 ms frames and the existing bitrate. Opus can spend part of
+        // its budget on the previous speech frame when the mode supports LBRR.
+        encoder.set_inband_fec(true)?;
+        encoder.set_packet_loss_perc(10)?;
         encoder.set_dtx(true)?;
         encoder.set_complexity(5)?;
         Ok(Self {
