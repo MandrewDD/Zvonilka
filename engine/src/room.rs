@@ -33,12 +33,17 @@ impl Call {
     pub fn start(owner: Peer) -> Result<Self, getrandom::Error> {
         let mut id = [0; 16];
         getrandom::fill(&mut id)?;
-        Ok(Self {
+        Ok(Self::from_owner(owner, id))
+    }
+
+    /// Mirror an existing session after authenticating the creator.
+    pub fn from_owner(owner: Peer, id: SessionId) -> Self {
+        Self {
             id,
             owner,
             members: BTreeSet::from([owner]),
             paths: BTreeMap::new(),
-        })
+        }
     }
 
     pub fn id(&self) -> SessionId {

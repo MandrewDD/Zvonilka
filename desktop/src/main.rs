@@ -1,0 +1,282 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod audio;
+mod avatars;
+mod paint;
+mod room;
+mod settings;
+mod ui;
+mod wire;
+use eframe::egui::*;
+use room::Room;
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+struct Preferences {
+    name: String,
+    input: String,
+    output: String,
+    filters: bool,
+    gain: bool,
+    radio: bool,
+    hotkey: String,
+    internet: bool,
+    forward: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            input: String::new(),
+            output: String::new(),
+            filters: true,
+            gain: true,
+            radio: false,
+            hotkey: "Ё".into(),
+            internet: false,
+            forward: false,
+        }
+    }
+}
+impl Preferences {
+    fn path() -> Option<PathBuf> {
+        let root = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+        Some(root.join("Zvonilka-Rust").join("preview.json"))
+    }
+    fn load() -> Self {
+        Self::path()
+            .and_then(|file| std::fs::read(file).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self) -> std::io::Result<()> {
+        let file = Self::path().ok_or_else(|| std::io::Error::other("settings path"))?;
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, serde_json::to_vec(self)?)
+    }
+}
+
+#[derive(Default)]
+struct App {
+    prefs: Preferences,
+    room: Option<Room>,
+    settings: bool,
+    editing_key: bool,
+    notice: Option<(String, Instant)>,
+    devices: [Vec<String>; 2],
+    test: Option<audio::Test>,
+    picker: Option<usize>,
+    report: String,
+    demo: bool,
+    capture: Option<PathBuf>,
+    shot: u8,
+    frames: u8,
+}
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        paint::fonts(&cc.egui_ctx);
+        let capture = std::env::var_os("ZVONILKA_RENDER_DIR").map(PathBuf::from);
+        let demo = std::env::args().any(|arg| arg == "--demo") || capture.is_some();
+        let mut prefs = if demo {
+            Preferences::default()
+        } else {
+            Preferences::load()
+        };
+        if demo {
+            prefs.name = "MandrewDD".into();
+        }
+        let room = if demo && capture.is_none() {
+            Some(Room::example())
+        } else {
+            None
+        };
+        Self {
+            prefs,
+            room,
+            demo,
+            capture,
+            ..Default::default()
+        }
+    }
+    fn message(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now() + Duration::from_secs(4)));
+    }
+    fn status(&self) -> &str {
+        self.notice
+            .as_ref()
+            .filter(|(_, end)| *end > Instant::now())
+            .map_or("", |(s, _)| s)
+    }
+    fn switch_settings(&mut self) {
+        self.settings = !self.settings;
+        self.editing_key = false;
+        self.test = None;
+        self.picker = None;
+        self.notice = None;
+        if self.settings && !self.demo {
+            self.devices = audio::devices();
+        }
+    }
+    fn key(&mut self, ctx: &Context) {
+        if !self.editing_key {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.editing_key = false;
+            return;
+        }
+        let key = ctx.input(|i| {
+            i.events.iter().find_map(|evt| match evt {
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    ..
+                } => Some(physical_key.unwrap_or(*key)),
+                Event::Text(s) if matches!(s.as_str(), "ё" | "Ё" | "~" | "\x60") => {
+                    Some(Key::Backtick)
+                }
+                _ => None,
+            })
+        });
+        if let Some(k) = key {
+            self.prefs.hotkey = match k {
+                Key::Backtick => "Ё".into(),
+                Key::Space => "Пробел".into(),
+                _ => k.name().into(),
+            };
+            self.editing_key = false;
+        }
+    }
+    fn render_test(&mut self, ctx: &Context, out: PathBuf) {
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|evt| {
+                if let Event::Screenshot { image, .. } = evt {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(img) = captured {
+            let path = out
+                .join(["home.png", "room.png", "settings.png", "volume.png"][self.shot as usize]);
+            let pixels: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            image::save_buffer(
+                path,
+                &pixels,
+                img.width() as u32,
+                img.height() as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            self.shot += 1;
+            self.frames = 0;
+            match self.shot {
+                1 => self.room = Some(Room::example()),
+                2 => self.settings = true,
+                3 => self.settings = false,
+                _ => {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+        self.frames = self.frames.saturating_add(1);
+        if self.frames == 5 {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+        }
+        ctx.request_repaint_after(Duration::from_millis(30));
+    }
+}
+impl App {
+    fn draw(&mut self, ctx: &Context) {
+        let prev = self.prefs.clone();
+        let was_capturing = self.editing_key;
+        self.key(ctx);
+        if !was_capturing && ctx.input(|i| i.key_pressed(Key::Escape)) && self.settings {
+            if self.picker.is_some() {
+                self.picker = None;
+            } else {
+                self.switch_settings();
+            }
+        }
+        if let Some((_, until)) = &self.notice {
+            if *until <= Instant::now() {
+                self.notice = None;
+            } else {
+                ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+            }
+        }
+        if let Some(test) = &self.test {
+            if test.expired() {
+                self.test = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(45));
+            }
+        }
+        self.tick_room(ctx);
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(paint::BG))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                self.header(ui, r);
+                let body = Rect::from_min_max(r.min + vec2(28., 48.), r.max - vec2(28., 20.));
+                if self.settings {
+                    self.options(ui, body)
+                } else if self.room.is_some() {
+                    self.call_ui(ui, body)
+                } else {
+                    self.home(ui, body)
+                }
+            });
+        if prev != self.prefs && !self.demo && self.prefs.save().is_err() {
+            self.message("Не удалось сохранить настройки");
+        }
+        if let Some(out) = self.capture.clone() {
+            self.render_test(ctx, out);
+        }
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+#[cfg(test)]
+mod tests;
+
+fn main() -> eframe::Result {
+    let icon = image::load_from_memory_with_format(
+        include_bytes!("../../app.ico"),
+        image::ImageFormat::Ico,
+    )
+    .expect("app.ico")
+    .into_rgba8();
+    let viewport = ViewportBuilder::default()
+        .with_title("Звонилка · Rust")
+        .with_decorations(false)
+        .with_inner_size([414., 580.])
+        .with_min_inner_size([370., 390.])
+        .with_icon(IconData {
+            width: icon.width(),
+            height: icon.height(),
+            rgba: icon.into_raw(),
+        });
+    eframe::run_native(
+        "Zvonilka-Rust",
+        eframe::NativeOptions {
+            viewport,
+            centered: true,
+            ..Default::default()
+        },
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    )
+}

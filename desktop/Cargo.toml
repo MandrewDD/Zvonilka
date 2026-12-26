@@ -1,0 +1,23 @@
+[package]
+name = "zvonilka-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zvonilka-core = { path = "../engine" }
+eframe = { version = "0.32.3", default-features = false, features = ["glow","default_fonts","x11","wayland"] }
+arboard = { version = "3.6", default-features = false }
+cpal = "0.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = {version = "0.25",default-features = false, features = ["png","ico"]}
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[profile.release]
+strip = true
+opt-level = "s"
+codegen-units = 8

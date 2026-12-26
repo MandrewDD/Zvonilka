@@ -1,0 +1,353 @@
+use crate::{App, audio, paint::*};
+use eframe::egui::*;
+
+fn switch(ui: &Ui, r: Rect, title: &str, note: &str, value: &mut bool, enabled: bool) {
+    let response = if enabled {
+        Some(hit(ui, title, r))
+    } else {
+        None
+    };
+    if response.is_some_and(|s| s.clicked()) {
+        *value = !*value;
+    }
+    let y = r.center().y;
+    limited(
+        ui,
+        rect(r.left(), y - 19., r.width() - 43., 21.),
+        title,
+        15.,
+        false,
+        if enabled { INK } else { DIM },
+    );
+    limited(
+        ui,
+        rect(r.left(), y + 1., r.width() - 43., 18.),
+        note,
+        13.,
+        false,
+        DIM,
+    );
+    let track = rect(r.right() - 38., y - 10.5, 38., 21.);
+    fill(ui, track, if *value { c(0xd7d7db) } else { c(0x37373b) });
+    fill(
+        ui,
+        rect(
+            track.left() + if *value { 20. } else { 3. },
+            y - 7.5,
+            15.,
+            15.,
+        ),
+        if *value { c(0x252529) } else { DIM },
+    );
+}
+impl App {
+    pub fn options(&mut self, ui: &mut Ui, r: Rect) {
+        let mut close = false;
+        let area = r.with_max_y(r.bottom() - if self.status().is_empty() { 51. } else { 79. });
+        let mut popup = None;
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.set_clip_rect(area);
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .id_salt("sound-settings")
+                .show(ui, |ui| {
+                    let w = ui.available_width() - 9.;
+                    let (box_, _) = ui.allocate_exact_size(vec2(w, 670.), Sense::hover());
+                    let (x, y) = (box_.left(), box_.top());
+                    let back = rect(x, y, 110., 38.);
+                    if button(ui, "back", back, Color32::TRANSPARENT).clicked() {
+                        close = true;
+                    }
+                    icon(ui, "back", pos2(x + 8., y + 19.), 16., LIGHT);
+                    text(ui, pos2(x + 24., y + 19.), "Настройки", 13., false, LIGHT);
+                    text(ui, pos2(x, y + 54.), "Звук", 22., true, INK);
+                    for (idx, (kind, title)) in [
+                        ("mic", "Устройство ввода"),
+                        ("speaker", "Устройство вывода"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let ty = y + 84. + 77. * idx as f32;
+                        icon(ui, kind, pos2(x + 7., ty), 14., LIGHT);
+                        text(ui, pos2(x + 22., ty), title, 13., false, DIM);
+                        let field = rect(x, ty + 14., w - 102., 42.);
+                        let active = if idx == 0 {
+                            &self.prefs.input
+                        } else {
+                            &self.prefs.output
+                        };
+                        if button(ui, title, field, c(0x1b1b1e)).clicked() {
+                            self.picker = if self.picker == Some(idx) {
+                                None
+                            } else {
+                                Some(idx)
+                            };
+                        }
+                        if self.picker == Some(idx) {
+                            popup = Some((idx, field));
+                        }
+                        let value = if active.is_empty() {
+                            default_label()
+                        } else {
+                            active
+                        };
+                        limited(
+                            ui,
+                            rect(x + 11., field.top(), field.width() - 41., 42.),
+                            value,
+                            13.,
+                            false,
+                            INK,
+                        );
+                        icon(ui, "down", field.right_center() - vec2(15., 0.), 12., LIGHT);
+                        let test = rect(field.right() + 8., field.top(), 94., 42.);
+                        let running = self.test.as_ref().is_some_and(|t| t.input == (idx == 0));
+                        if button(ui, kind, test, PANEL)
+                            .on_hover_text(if idx == 0 {
+                                "Проверить микрофон"
+                            } else {
+                                "Проверить звук"
+                            })
+                            .clicked()
+                        {
+                            if running {
+                                self.test = None;
+                            } else {
+                                self.test = audio::Test::start(idx == 0, active);
+                                if self.test.is_none() {
+                                    self.message("Не удалось открыть устройство");
+                                }
+                            }
+                        }
+                        center(
+                            ui,
+                            test,
+                            if running {
+                                "■  Стоп"
+                            } else {
+                                "▶  Проверить"
+                            },
+                            12.,
+                            true,
+                            INK,
+                        );
+                        if idx == 0 && running {
+                            let level = self.test.as_ref().map_or(0., audio::Test::peak);
+                            fill(
+                                ui,
+                                rect(x, field.bottom() + 4., field.width() * level, 3.),
+                                if level > 0.95 { RED } else { INK },
+                            );
+                        }
+                    }
+                    switch(
+                        ui,
+                        rect(x, y + 220., w, 49.),
+                        "Фильтры микрофона",
+                        "Подавляют фоновый шум",
+                        &mut self.prefs.filters,
+                        true,
+                    );
+                    switch(
+                        ui,
+                        rect(x, y + 269., w, 49.),
+                        "Усиление микрофона",
+                        "Делает тихую речь громче",
+                        &mut self.prefs.gain,
+                        true,
+                    );
+                    text(ui, pos2(x, y + 345.), "Клавиша рации", 15., false, INK);
+                    text(
+                        ui,
+                        pos2(x, y + 365.),
+                        "Удерживайте, чтобы говорить",
+                        13.,
+                        false,
+                        DIM,
+                    );
+                    let key = rect(x + w - 66., y + 333., 66., 42.);
+                    if button(ui, "hotkey", key, c(0x29292d)).clicked() {
+                        self.editing_key = !self.editing_key;
+                    }
+                    center(
+                        ui,
+                        key,
+                        if self.editing_key {
+                            "…"
+                        } else {
+                            &self.prefs.hotkey
+                        },
+                        14.,
+                        true,
+                        INK,
+                    );
+                    text(
+                        ui,
+                        pos2(x, y + 388.),
+                        if self.editing_key {
+                            "Нажмите клавишу или Esc для отмены."
+                        } else {
+                            "Для замены нажмите на клавишу справа."
+                        },
+                        12.,
+                        false,
+                        DIM,
+                    );
+                    switch(
+                        ui,
+                        rect(x, y + 401., w, 44.),
+                        "Интернет",
+                        "Недоступен в локальной версии",
+                        &mut self.prefs.internet,
+                        false,
+                    );
+                    switch(
+                        ui,
+                        rect(x, y + 445., w, 54.),
+                        "Помогать с подключением",
+                        "Передача звука через ваш компьютер",
+                        &mut self.prefs.forward,
+                        false,
+                    );
+                    text(ui, pos2(x, y + 522.), "Диагностика связи", 17., true, INK);
+                    text(
+                        ui,
+                        pos2(x, y + 549.),
+                        "Проверка локального соединения.",
+                        13.,
+                        false,
+                        DIM,
+                    );
+                    text(
+                        ui,
+                        pos2(x, y + 567.),
+                        "Без звука, имён, IP-адресов и ссылок.",
+                        13.,
+                        false,
+                        DIM,
+                    );
+                    let half = (w - 8.) / 2.;
+                    if label_button(
+                        ui,
+                        rect(x, y + 589., half, 40.),
+                        "Проверить сеть",
+                        "",
+                        PANEL,
+                        13.,
+                    )
+                    .clicked()
+                    {
+                        self.report = crate::room::check();
+                        self.message(self.report.clone());
+                    }
+                    if label_button(
+                        ui,
+                        rect(x + half + 8., y + 589., half, 40.),
+                        "Копировать отчёт",
+                        "",
+                        PANEL,
+                        13.,
+                    )
+                    .clicked()
+                    {
+                        if self.report.is_empty() {
+                            self.message("Сначала выполните проверку");
+                        } else {
+                            ui.ctx().copy_text(self.report.clone());
+                            self.message("Отчёт скопирован");
+                        }
+                    }
+                });
+        });
+        if let Some((idx, field)) = popup {
+            let above = field.bottom() + 154. > r.bottom();
+            let pop = Area::new(Id::new("devices"))
+                .order(Order::Foreground)
+                .fixed_pos(if above {
+                    field.left_top()
+                } else {
+                    field.left_bottom()
+                })
+                .pivot(if above {
+                    Align2::LEFT_BOTTOM
+                } else {
+                    Align2::LEFT_TOP
+                })
+                .show(ui.ctx(), |ui| {
+                    Frame::NONE.fill(c(0x202024)).show(ui, |ui| {
+                        ui.set_width(field.width());
+                        ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                            for (i, name) in std::iter::once("")
+                                .chain(self.devices[idx].iter().map(String::as_str))
+                                .enumerate()
+                            {
+                                let (r, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 35.),
+                                    Sense::hover(),
+                                );
+                                let response = hit(ui, ("choice", i), r);
+                                if response.hovered() {
+                                    fill(ui, r, HOVER);
+                                }
+                                limited(
+                                    ui,
+                                    r.shrink2(vec2(9., 0.)),
+                                    if name.is_empty() {
+                                        default_label()
+                                    } else {
+                                        name
+                                    },
+                                    13.,
+                                    false,
+                                    INK,
+                                );
+                                if response.clicked() {
+                                    if idx == 0 {
+                                        self.prefs.input = name.into();
+                                    } else {
+                                        self.prefs.output = name.into();
+                                    }
+                                    self.picker = None;
+                                    self.test = None;
+                                }
+                            }
+                        });
+                    });
+                });
+            if pop.response.clicked_elsewhere() && !ui.rect_contains_pointer(field) {
+                self.picker = None;
+            }
+        }
+        limited(
+            ui,
+            rect(r.left(), r.bottom() - 77., r.width(), 26.),
+            self.status(),
+            12.,
+            false,
+            DIM,
+        );
+        if label_button(
+            ui,
+            rect(r.left(), r.bottom() - 46., r.width(), 46.),
+            "Готово",
+            "",
+            c(0x303034),
+            15.,
+        )
+        .clicked()
+        {
+            close = true;
+        }
+        if close {
+            self.switch_settings();
+        }
+    }
+}
+fn default_label() -> &'static str {
+    if cfg!(windows) {
+        "По умолчанию в Windows"
+    } else {
+        "По умолчанию"
+    }
+}
