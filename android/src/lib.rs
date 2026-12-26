@@ -81,9 +81,11 @@ pub extern "system" fn Java_org_zvonilka_app_Native_state(env: JNIEnv, _: JClass
     let peers = room.net.participants();
     let text = json!({
         "pairs":room.net.encounters(),
-        "room":if room.net.host{zvonilka_net::account::room_id(&room.net.link)}else{String::new()},
+        "live":room.net.presence(),
+        "leader":room.net.is_host(),
+        "room":if room.net.host||room.net.saved_id.is_some(){zvonilka_net::account::room_id(&room.net.link)}else{String::new()},
         "owner":peers.iter().find(|p|p.owner).map(|p|p.name.as_str()).unwrap_or(""),
-        "peers":peers.iter().map(|p|json!({"id":p.id,"name":p.name,"muted":p.muted,"route":p.state.label(),"volume":p.volume,"received":p.state.received,"level":p.bars.iter().copied().fold(0f32,f32::max)})).collect::<Vec<_>>(),
+        "peers":peers.iter().map(|p|json!({"id":p.id,"name":p.name,"leader":room.net.saved_id.is_some()&&p.owner,"muted":p.muted,"route":p.state.label(),"volume":p.volume,"received":p.state.received,"level":p.bars.iter().copied().fold(0f32,f32::max)})).collect::<Vec<_>>(),
         "name":s.remote.as_ref().map(|r|r.0.as_str()).unwrap_or(""),
         "muted":s.remote.as_ref().is_none_or(|r|r.1),
         "ready":s.path.is_some(),"micMuted":room.net.is_muted(),
@@ -233,8 +235,46 @@ pub extern "system" fn Java_org_zvonilka_app_Native_account(
         .map(String::from)
         .and_then(|s| serde_json::from_str::<zvonilka_net::account::Request>(&s).ok());
     request
-        .and_then(|r| serde_json::to_string(&r.run()).ok())
+        .and_then(|r| {
+            let result = r.run();
+            if let zvonilka_net::account::Reply::Synced { data } = &result
+                && let Ok(mut lock) = ROOM.lock()
+                && let Some(room) = lock.as_mut()
+                && let Some(s) = data
+                    .rooms
+                    .iter()
+                    .find(|r| Some(&r.id) == room.net.saved_id.as_ref())
+            {
+                room.net.update_directory(s);
+                room.net.link = s.link.clone();
+            }
+            serde_json::to_string(&result).ok()
+        })
         .map_or(std::ptr::null_mut(), |s| string(&env, &s))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_events(_: JNIEnv, _: JClass) -> jint {
+    use zvonilka_net::events;
+    (events::online() as jint) | ((events::changed() as jint) << 1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_watch(
+    mut env: JNIEnv,
+    _: JClass,
+    token: JString,
+    key: JString,
+) {
+    let Ok(t) = env.get_string(&token).map(String::from) else {
+        return;
+    };
+    if t.is_empty() {
+        zvonilka_net::events::stop();
+        return;
+    }
+    if let Ok(k) = env.get_string(&key) {
+        zvonilka_net::events::start(&t, &String::from(k));
+    }
 }
 
 // Local-only cache adapter. Java stores the returned cache under Android

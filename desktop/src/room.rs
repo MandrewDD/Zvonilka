@@ -71,6 +71,18 @@ pub struct Room {
     play_error: bool,
 }
 impl Room {
+    pub fn saved<'a>(
+        &self,
+        s: &'a zvonilka_net::account::Snapshot,
+    ) -> Option<&'a zvonilka_net::account::SavedRoom> {
+        let id = self.net.as_ref()?.saved_id.as_ref()?;
+        s.rooms.iter().find(|r| &r.id == id)
+    }
+    pub fn title(&self, s: &zvonilka_net::account::Snapshot) -> String {
+        self.saved(s)
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| format!("{} Room", self.owner))
+    }
     fn new(owner: String, members: Vec<Member>, local: Option<Local>) -> Self {
         Self {
             start: Instant::now(),
@@ -217,6 +229,15 @@ impl App {
             self.message("Скопируйте ссылку на комнату");
             return;
         };
+        if link.trim().starts_with("zvonilka://room/") {
+            if self.account.signed() {
+                self.account
+                    .send(serde_json::json!({"action":"room_join","link":link.trim()}));
+            } else {
+                self.message("Для постоянной комнаты войдите в аккаунт");
+            }
+            return;
+        }
         if self.prefs.internet {
             return self.online(Some(&link));
         }
@@ -234,6 +255,9 @@ impl App {
     }
     pub fn copy_invite(&mut self) {
         let Some(link) = self.room.as_ref().and_then(|r| {
+            if let Some(s) = r.saved(&self.account.data) {
+                return Some(&s.link);
+            }
             r.net
                 .as_ref()
                 .map(|n| &n.link)
@@ -272,6 +296,17 @@ impl App {
                 self.message(state.reason);
                 return;
             }
+            if let Some(r) = room.saved(&self.account.data) {
+                if let Some(me) = room.members.iter_mut().find(|m| m.me) {
+                    me.route = match (net.is_host(), r.owner == self.account.data.me) {
+                        (true, true) => "Владелец · Хост комнаты",
+                        (true, false) => "Хост комнаты",
+                        (false, true) => "Владелец",
+                        _ => "",
+                    }
+                    .into();
+                }
+            }
             let ps = net.participants();
             if ps.is_empty() && room.members.len() > 1 {
                 room.mute = true;
@@ -301,7 +336,11 @@ impl App {
                     });
                 let peer = &mut room.members[idx];
                 peer.muted = p.muted;
-                peer.route = p.state.label().into();
+                peer.route = if net.saved_id.is_some() && p.owner {
+                    format!("Хост комнаты · {}", p.state.label())
+                } else {
+                    p.state.label().into()
+                };
                 peer.symbol = match p.state.path {
                     Some(zvonilka_core::Path::Direct | zvonilka_core::Path::Iroh) => "direct",
                     Some(zvonilka_core::Path::Turn) => "cloud",

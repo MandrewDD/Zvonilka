@@ -5,6 +5,7 @@ mod quic;
 pub use group::{Participant, SessionJournal};
 pub mod account;
 pub mod chat;
+pub mod events;
 mod https;
 mod ice;
 mod journal;
@@ -238,6 +239,8 @@ pub struct Internet {
     view: Arc<group::View>,
     pub host: bool,
     pub link: String,
+    pub saved_id: Option<String>,
+    pub public_key: String,
     status: watch::Receiver<Status>,
     shared: Arc<Audio>,
     cancel: CancellationToken,
@@ -292,7 +295,28 @@ impl Internet {
         )
     }
     fn open(invite: Option<&str>, name: &str, policy: Policy) -> Result<Self, &'static str> {
-        let (local, link) = Endpoint::new(invite, name, policy)?;
+        let saved = invite
+            .and_then(|s| s.strip_prefix("zvonilka://room/"))
+            .and_then(|s| s.split_once('/'))
+            .filter(|(id, token)| {
+                [id, token]
+                    .iter()
+                    .all(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            });
+        let (mut local, mut link) =
+            Endpoint::new(if saved.is_some() { None } else { invite }, name, policy)?;
+        let saved_id = saved.map(|(id, _)| id.to_owned());
+        if let Some(id) = &saved_id {
+            // The permanent ID is just a namespace. A fresh key pair on every
+            // entry makes each pair's Noise handshake and rendezvous unique.
+            local
+                .id
+                .copy_from_slice(&Sha256::digest(id.as_bytes())[..16]);
+            local.owner = [0; 32];
+            local.host = false;
+            link = invite.unwrap().to_owned();
+        }
+        let public_key = B64.encode(local.key.public());
         let host = local.host;
         let (tx, status) = watch::channel(Status {
             mode: policy.mode,
@@ -311,6 +335,7 @@ impl Internet {
         let view = Arc::new(group::View::default());
         let manager = group::Manager {
             journal: journal.clone(),
+            permanent: saved_id.is_some(),
             view: view.clone(),
             local,
             status: tx,
@@ -339,6 +364,8 @@ impl Internet {
             .map_err(|_| ERR)?;
         Ok(Self {
             journal,
+            saved_id,
+            public_key,
             view,
             host,
             link,

@@ -72,6 +72,11 @@ impl Http {
 
     pub async fn host(e: &Endpoint, status: &watch::Sender<Status>) -> Fallible<Pair> {
         let mut http = Self::new(e)?;
+        let mut watch = None;
+        let mut retry_at = Instant::now();
+        let url = URL
+            .replace("https://", "wss://")
+            .replace("/signal", "/watch");
         loop {
             let res = http.post(&json!({"op":"poll"})).await;
             status.send_if_modified(|s| {
@@ -83,6 +88,7 @@ impl Http {
                 }
                 changed
             });
+            let poll_failed = res.is_err();
             if let Ok(v) = res {
                 status.send_if_modified(|s| {
                     if s.signal.is_empty() {
@@ -119,7 +125,26 @@ impl Http {
                     return Ok((http, peer, channel));
                 }
             }
-            sleep(Duration::from_secs(3)).await;
+            // The HTTPS-only guest still posts an offer. Subscribe first, then
+            // recheck the mailbox once to cover the upgrade race.
+            if poll_failed {
+                sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            if watch.is_none() && Instant::now() >= retry_at {
+                watch = events::Watch::open(&url, &[("x-zv-room", &http.key)]).await;
+                retry_at = Instant::now() + Duration::from_secs(120);
+                if watch.is_some() {
+                    continue;
+                }
+            }
+            if let Some(ws) = watch.as_mut() {
+                if ws.wait(Duration::from_secs(600)).await.is_none() {
+                    watch = None;
+                }
+            } else {
+                sleep(Duration::from_secs(4)).await;
+            }
         }
     }
 

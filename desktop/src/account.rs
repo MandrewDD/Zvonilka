@@ -84,6 +84,11 @@ pub struct Panel {
     pub chats: crate::chat::Chats,
     pub queued: Option<serde_json::Value>,
     last_room: String,
+    saved_menu: Option<String>,
+    room_edit: String,
+    room_confirm: bool,
+    last_live: String,
+    live_failed: Option<String>,
     last_slot: Vec<u32>,
     last_invite: String,
     pub alert: Option<Instant>,
@@ -92,6 +97,7 @@ pub struct Panel {
     pub selection: Option<String>,
     pub expanded: bool,
     sync_action: bool,
+    renew_until: Option<Instant>,
     nickname: String,
     stale: Option<Instant>,
     email: String,
@@ -138,6 +144,9 @@ impl Panel {
             Reply::Synced { mut data } => {
                 self.note.clear();
                 self.joined = data.joined.take();
+                if !data.live_error.is_empty() {
+                    self.live_failed = Some(data.live_error.clone());
+                }
                 match self.chats.sync(&data.me, &data.chat) {
                     Ok(true) => self.next = None,
                     Ok(false) => {}
@@ -145,6 +154,11 @@ impl Panel {
                 }
                 data.chat = serde_json::Value::Null;
                 self.stale = Some(Instant::now() + Duration::from_secs(27));
+                if !data.invites.is_empty() {
+                    self.next = self
+                        .next
+                        .map(|t| t.min(Instant::now() + Duration::from_secs(10)));
+                }
                 self.data = data;
                 if let Some(invite) = self.data.invites.first() {
                     if invite.id != self.last_invite {
@@ -184,6 +198,7 @@ impl Panel {
             }
             Reply::Active { .. } => self.note = "Вы вошли в аккаунт".into(),
             Reply::SignedOut => {
+                zvonilka_net::events::stop();
                 self.token = None;
                 self.data = Default::default();
                 self.chats = Default::default();
@@ -204,6 +219,7 @@ impl Panel {
                 if action {
                     self.message = Some(message.clone());
                 }
+                self.next = Some(Instant::now() + Duration::from_secs(10));
                 self.note = message;
             }
         }
@@ -355,7 +371,7 @@ impl Panel {
     pub fn signed(&self) -> bool {
         self.token.is_some()
     }
-    fn send(&mut self, job: serde_json::Value) {
+    pub(crate) fn send(&mut self, job: serde_json::Value) {
         if self.queued.is_none() {
             self.queued = Some(job);
         }
@@ -410,7 +426,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         }
         if let Some(link) = a.joined.take() {
-            if self.room.is_none() {
+            if self.room.is_none() || link.starts_with("zvonilka://room/") {
                 self.account.open = false;
                 self.settings = false;
                 self.online(Some(&link));
@@ -421,15 +437,49 @@ impl App {
             self.message(msg);
             return;
         }
-        let Some(token) = a.token.clone() else { return };
+        let Some(token) = a.token.clone() else {
+            if self
+                .room
+                .as_ref()
+                .and_then(|r| r.net.as_ref())
+                .is_some_and(|n| n.saved_id.is_some())
+            {
+                self.room = None;
+            }
+            return;
+        };
         if a.stale.is_some_and(|t| t < Instant::now()) {
             a.data.invites.clear();
             a.data.people.clear();
             a.alert = None;
         }
+        if let Some(n) = self.room.as_mut().and_then(|r| r.net.as_mut())
+            && let Some(id) = &n.saved_id
+            && let Some(s) = a.data.rooms.iter().find(|r| &r.id == id)
+            && n.link != s.link
+        {
+            n.link.clone_from(&s.link);
+        }
         let net = self.room.as_ref().and_then(|r| r.net.as_ref());
+        let live = net.and_then(|n| n.presence());
+        let live_key = net
+            .filter(|n| n.saved_id.is_some())
+            .map(|n| n.public_key.clone())
+            .unwrap_or_default();
+        if let Some(n) = net
+            && let Some(id) = &n.saved_id
+        {
+            if a.live_failed.take().as_ref() == Some(id) {
+                self.room = None;
+                self.message("Комната заполнена или доступ закрыт");
+                return;
+            }
+            if let Some(saved) = a.data.rooms.iter().find(|r| r.id == *id) {
+                n.update_directory(saved);
+            }
+        }
         let room = net
-            .filter(|n| n.host)
+            .filter(|n| n.host || n.saved_id.is_some())
             .map(|n| room_id(&n.link))
             .unwrap_or_default();
         let slots: Vec<_> = net
@@ -448,8 +498,12 @@ impl App {
         if a.busy.is_some() {
             return;
         }
+        if zvonilka_net::events::changed() {
+            a.next = None;
+        }
         if a.queued.is_none()
             && a.last_room == room
+            && a.last_live == live_key
             && a.last_slot == slots
             && a.next.is_some_and(|t| t > Instant::now())
         {
@@ -458,24 +512,36 @@ impl App {
         a.sync_action = a.queued.is_some();
         let mut data = a.queued.take().unwrap_or_else(|| json!({}));
         if data["action"] == "invite" {
-            let Some(net) = net.filter(|n| n.host) else {
+            let Some(net) = net.filter(|n| n.host || n.saved_id.is_some()) else {
                 return;
             };
             data["link"] = json!(net.link);
+            a.renew_until = Some(Instant::now() + Duration::from_secs(120));
         }
         if data["name"].is_null() {
             data["name"] = json!(self.prefs.name);
         }
         data["pairs"] = json!(net.map(|n| n.encounters()).unwrap_or_default());
         data["room"] = json!(room);
+        data["directory"] = json!(true);
+        data["live"] = json!(live);
+        a.last_live = live_key;
         if let Some(chat) = &a.chats.state {
             data["chat"] = chat.wire();
+            if let Some(key) = data["chat"]["key"].as_str() {
+                zvonilka_net::events::start(&token, key);
+            }
         }
         a.last_slot = slots;
         a.last_room = room;
-        let chat_active =
-            a.selection.is_some() || a.chats.state.as_ref().is_some_and(|c| c.recent());
-        a.next = Some(Instant::now() + Duration::from_secs(if chat_active { 2 } else { 6 }));
+        let recent = a.chats.state.as_ref().is_some_and(|c| c.recent());
+        let busy = !a.last_slot.is_empty()
+            || !a.data.invites.is_empty()
+            || !a.last_room.is_empty() && a.renew_until.is_some_and(|d| d > Instant::now());
+        let secs = zvonilka_net::events::interval(recent, busy, zvonilka_net::events::online());
+        a.next = Some(
+            Instant::now() + Duration::from_secs(if live.is_some() { secs.min(45) } else { secs }),
+        );
         a.request(Request::Sync { token, data });
     }
     pub fn call_contact(&mut self, id: String) {
@@ -486,7 +552,7 @@ impl App {
             .room
             .as_ref()
             .and_then(|r| r.net.as_ref())
-            .is_some_and(|n| n.host)
+            .is_some_and(|n| n.host || n.saved_id.is_some())
         {
             self.account.send(json!({"action":"invite","target":id}));
         } else {
@@ -536,11 +602,7 @@ impl App {
                         ui.add_space(12.);
                         ui.label(RichText::new("Текущая комната").color(DIM));
                         if ui
-                            .add(
-                                Button::new(format!("{} Room", room.owner))
-                                    .frame(false)
-                                    .truncate(),
-                            )
+                            .add(Button::new(room.title(&a.data)).frame(false).truncate())
                             .clicked()
                         {
                             a.selection = None;
@@ -609,11 +671,10 @@ impl App {
                     ui.horizontal(|ui| {
                         let (heading, _) = ui.allocate_exact_size(vec2(126., 30.), Sense::hover());
                         text(ui, heading.left_center(), "Комнаты", 14., false, DIM);
-                        if self.room.is_none()
-                            && side_button(ui, "plus", "Создать комнату или войти по ссылке")
-                                .clicked()
+                        if side_button(ui, "plus", "Создать комнату или войти по ссылке").clicked()
                         {
                             a.selection = None;
+                            a.saved_menu = Some("new".into());
                         }
                     });
                     if !a.data.invites.is_empty() {
@@ -676,6 +737,63 @@ impl App {
                             }
                         }
                         ui.ctx().request_repaint_after(Duration::from_millis(64));
+                    }
+                    for own in [true, false] {
+                        let mut first = true;
+                        let rooms = a.data.rooms.clone();
+                        for saved in rooms {
+                            if (saved.owner == a.data.me) != own {
+                                continue;
+                            }
+                            if first {
+                                ui.small(if own { "Мои" } else { "Другие" });
+                                first = false;
+                            }
+                            ui.push_id(&saved.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    let active = self
+                                        .room
+                                        .as_ref()
+                                        .and_then(|r| r.net.as_ref())
+                                        .and_then(|n| n.saved_id.as_ref())
+                                        == Some(&saved.id);
+                                    let (bounds, row) =
+                                        ui.allocate_exact_size(vec2(126., 30.), Sense::click());
+                                    if active || row.hovered() {
+                                        fill(ui, bounds, PANEL);
+                                    }
+                                    limited(
+                                        ui,
+                                        bounds.with_max_x(bounds.right() - 24.),
+                                        &saved.title,
+                                        14.,
+                                        active,
+                                        INK,
+                                    );
+                                    text(
+                                        ui,
+                                        bounds.right_center() - vec2(17., 0.),
+                                        &saved.count.to_string(),
+                                        12.,
+                                        false,
+                                        DIM,
+                                    );
+                                    if row.clicked() {
+                                        a.selection = None;
+                                        if !active {
+                                            a.send(json!({"action":"room_enter","id":saved.id}));
+                                        }
+                                    }
+                                    if row.secondary_clicked()
+                                        || side_button(ui, "more", "Управление комнатой").clicked()
+                                    {
+                                        a.room_edit = saved.title.clone();
+                                        a.room_confirm = false;
+                                        a.saved_menu = Some(saved.id.clone());
+                                    }
+                                });
+                            });
+                        }
                     }
                     if a.data.contacts.iter().any(|c| c.blocked == 1) {
                         ui.collapsing("Заблокированные", |ui| {
@@ -742,6 +860,69 @@ impl App {
         if !a.signed() {
             return;
         }
+        if let Some(menu) = a.saved_menu.clone() {
+            let mut action = None;
+            let mut close = false;
+            let mut host = false;
+            let mut join = false;
+            let mut copy = None;
+            let response=Modal::new(Id::new("saved-rooms")).show(ctx,|ui|{
+                ui.set_width(268.);
+                if menu=="new"{
+                    ui.strong("Комнаты");
+                    if ui.button("Создать временную комнату").clicked(){host=true;}
+                    if ui.button("Создать постоянную комнату").clicked(){a.room_edit.clear();a.saved_menu=Some("create".into());}
+                    if ui.button("Войти по ссылке").clicked(){join=true;}
+                }else if menu=="create"{
+                    ui.strong("Постоянная комната");
+                    ui.add(TextEdit::singleline(&mut a.room_edit).hint_text("Название комнаты").char_limit(32));
+                    if ui.add_enabled(!a.room_edit.trim().is_empty(),Button::new("Создать комнату")).clicked(){
+                        action=Some(json!({"action":"room_create","title":a.room_edit.trim()}));
+                    }
+                }else if let Some(s)=a.data.rooms.iter().find(|s|s.id==menu){
+                    let own=s.owner==a.data.me;
+                    ui.strong(&s.title);
+                    if ui.button("Скопировать ссылку").clicked(){copy=Some(s.link.clone());}
+                    if own||s.admin==1{
+                        ui.add(TextEdit::singleline(&mut a.room_edit).char_limit(32));
+                        if ui.add_enabled(!a.room_edit.trim().is_empty()&&a.room_edit!=s.title,Button::new("Переименовать")).clicked(){action=Some(json!({"action":"room_rename","id":s.id,"title":a.room_edit}));}
+                        if ui.button("Заменить ссылку").clicked(){action=Some(json!({"action":"room_rotate","id":s.id}));}
+                    }
+                    if own{
+                        ScrollArea::vertical().max_height(142.).show(ui,|ui|{
+                        for m in &s.members{
+                            if m.id!=a.data.me&&ui.button(format!("{} · {}",m.name,if m.admin==1{"Снять администратора"}else{"Назначить администратором"})).clicked(){action=Some(json!({"action":"room_admin","id":s.id,"target":m.id,"enabled":m.admin==0}));}
+                        }});
+                    }
+                    if ui.button(if a.room_confirm{"Подтвердить"}else if own{"Удалить комнату для всех"}else{"Покинуть комнату навсегда"}).clicked(){
+                        if a.room_confirm{action=Some(json!({"action":if own{"room_delete"}else{"room_forget"},"id":s.id}));}else{a.room_confirm=true;}
+                    }
+                }else{close=true;}
+                if ui.button("Отмена").clicked(){close=true;}
+            });
+            if response.should_close()
+                || close
+                || action.is_some()
+                || host
+                || join
+                || copy.is_some()
+            {
+                a.saved_menu = None;
+            }
+            if let Some(link) = copy {
+                ctx.copy_text(link);
+            }
+            if let Some(cmd) = action {
+                a.send(cmd);
+            }
+            if host {
+                self.host();
+            }
+            if join {
+                self.join();
+            }
+            return;
+        }
         if let Some(person) = a.remove.clone() {
             Modal::new(Id::new("delete")).show(ctx, |ui| {
                 ui.label(format!("Удалить «{}» из контактов?", person.name));
@@ -771,7 +952,7 @@ impl App {
                             .room
                             .as_ref()
                             .and_then(|r| r.net.as_ref())
-                            .is_some_and(|n| n.host))
+                            .is_some_and(|n| n.host || n.saved_id.is_some()))
                         && ui
                             .button(if self.room.is_none() {
                                 "Создать комнату"

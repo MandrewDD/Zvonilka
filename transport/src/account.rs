@@ -54,7 +54,7 @@ impl Reply {
     }
 }
 const OFFLINE: &str = "Сервис аккаунтов недоступен. Повторите позже";
-const HOST: &str = "https://zvonilka-accounts.moseenkowam.workers.dev";
+pub(crate) const HOST: &str = "https://zvonilka-accounts.moseenkowam.workers.dev";
 pub fn enabled() -> bool {
     option_env!("ZVONILKA_ACCOUNTS") != Some("0")
 }
@@ -107,6 +107,12 @@ impl Request {
         if status != 200 {
             return Some(match status {
                 401 => Reply::SignedOut,
+                403 => Reply::error("Нет доступа к комнате"),
+                409 if v["error"] == "room_link" => {
+                    Reply::error("Ссылка устарела или комната заполнена")
+                }
+                409 if v["error"] == "room_limit" => Reply::error("Можно сохранить до 40 комнат"),
+                400 if v["error"] == "room_title" => Reply::error("Введите название комнаты"),
                 409 if v["error"] == "gone" => Reply::error("Приглашение уже недоступно"),
                 409 if v["error"] == "not_present" => {
                     Reply::error("Добавить контакт можно только во время общего звонка")
@@ -231,6 +237,36 @@ mod tests {
         assert_eq!(state.contacts.len(), 0);
         let state = sync(&second, json!({"action":"accept","id":state.invites[0].id}));
         assert!(state.joined.as_deref() == Some(a.link.as_str()));
+        let s = sync(
+            &token,
+            json!({"action":"room_create","title":"Тест","directory":true}),
+        );
+        let link = s.joined.unwrap();
+        let other_room = sync(
+            &second,
+            json!({"action":"room_join","link":link,"directory":true}),
+        );
+        assert_eq!(other_room.rooms[0].owner, account_id);
+        let x = Internet::open(Some(&link), "Alex", policy).unwrap();
+        let y = Internet::open(Some(&link), "B", policy).unwrap();
+        sync(&token, json!({"directory":true,"live":x.presence()}));
+        let ys = sync(&second, json!({"directory":true,"live":y.presence()}));
+        let xs = sync(&token, json!({"directory":true,"live":x.presence()}));
+        assert_eq!(xs.rooms[0].count, 2);
+        x.update_directory(&xs.rooms[0]);
+        y.update_directory(&ys.rooms[0]);
+        for _ in 0..180 {
+            if x.status().path.is_some() && y.status().path.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(x.is_host() && !y.is_host());
+        assert!(x.status().path.is_some() && y.status().path.is_some());
+        let xs = sync(&token, json!({"directory":true,"live":null}));
+        assert_eq!(xs.rooms[0].count, 1);
+        drop(x);
+        drop(y);
         stop.cancel();
         let mut alice = crate::chat::Chat::new(&account_id).unwrap();
         let mut bob = crate::chat::Chat::new(&other).unwrap();
@@ -309,7 +345,28 @@ pub struct Invitation {
     pub ttl: u32,
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
+pub struct SavedRoom {
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub link: String,
+    pub admin: u8,
+    pub count: usize,
+    pub members: Vec<RoomMember>,
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct RoomMember {
+    pub id: String,
+    pub name: String,
+    pub admin: u8,
+    pub key: String,
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub rooms: Vec<SavedRoom>,
+    #[serde(default, rename = "liveError")]
+    pub live_error: String,
     #[serde(default)]
     pub me: String,
     #[serde(default)]

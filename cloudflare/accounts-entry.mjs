@@ -9,6 +9,37 @@ export class ChatBox extends DurableObject {
   pending=new Map();
   receipts=new Map();
 
+  fetch(request){
+    const device=request.headers.get("X-Device");
+    if(!device||request.headers.get("Upgrade")!=="websocket")return new Response(null,{status:400});
+    this.revoke(device);
+    if(this.ctx.getWebSockets().length>=16)return new Response(null,{status:429});
+    const [client,server]=Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server,[device]);
+    server.serializeAttachment({device,key:request.headers.get("X-Key"),expires:Number(request.headers.get("X-Expiry"))});
+    return new Response(null,{status:101,webSocket:client});
+  }
+  revoke(device){
+    for(const ws of this.ctx.getWebSockets(device))ws.close(1000,"Session changed");
+    this.devices.delete(device);
+  }
+  webSocketMessage(ws){ws.close(1008,"Read only");}
+  webSocketClose(ws,code,reason){if(ws.readyState===2)ws.close(1000);}
+  sockets(now){
+    const open=[];
+    for(const ws of this.ctx.getWebSockets()){
+      if(ws.readyState!==1)continue;
+      const info=ws.deserializeAttachment();
+      if(info.expires<=now){ws.close(1000,"Expired");continue;}
+      open.push({ws,...info});
+    }
+    return open;
+  }
+  changed(except){
+    for(const {device,ws} of this.sockets(Math.floor(Date.now()/1000))){
+      if(device!==except)try{ws.send("sync");}catch{}
+    }
+  }
   prune(now){
     for(const entries of [this.devices,this.pending,this.receipts]){
       for(const [id,v] of entries)if(v.until<=now)entries.delete(id);
@@ -38,6 +69,9 @@ export class ChatBox extends DurableObject {
   deliver(from,name,key,ids,packets,now){
     this.prune(now);
     const delivered=ids.filter(id=>this.receipts.has(from+":"+id));
+    // Socket attachments survive hibernation, unlike the volatile packet queue.
+    const live=this.sockets(now);
+    for(const {device,key} of live)if(key&&!this.devices.has(device))this.devices.set(device,{key,until:now+1});
     const devices=Array.from(this.devices.entries()).sort((a,b)=>b[1].until-a[1].until);
     for(const packet of packets){
       const {id,dest,body}=packet;
@@ -47,6 +81,9 @@ export class ChatBox extends DurableObject {
       if(!receiver)continue;
       const device=receiver[0];
       this.pending.set(k,{device,from,name,key,dest,body,id,until:now+18});
+    }
+    for(const {ws,device} of live)if(packets.some(p=>this.pending.get(from+":"+p.id)?.device===device)){
+      try{ws.send("sync");}catch{}
     }
     return {key:devices[0]?.[1].key||"",delivered};
   }

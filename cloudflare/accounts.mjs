@@ -1,4 +1,5 @@
 // Separate from room signalling. Do not log request/response bodies or mail errors.
+import {saved} from "./saved.mjs";
 const utf8 = new TextEncoder();
 const json = (body, status = 200) => Response.json(body, {
   status, headers: {"Cache-Control":"no-store"}
@@ -91,7 +92,8 @@ async function session(env,request,path,now) {
   if(!token) return error("unauthorized",401);
   const hash=await digest(token);
   if(path==="/v1/logout") {
-    await db(env,"DELETE FROM sessions WHERE digest=?",hash).run();
+    const old=await db(env,"DELETE FROM sessions WHERE digest=? RETURNING account_id",hash).first();
+    if(old&&env.CHAT)await env.CHAT.getByName(old.account_id).revoke(hash);
     return json({ok:true});
   }
   const current=await db(env,"SELECT account_id,expires FROM sessions WHERE digest=? AND expires>?",hash,now).first();
@@ -101,6 +103,17 @@ async function session(env,request,path,now) {
 export async function handle(request,env,send=deliver,now=clock(),ctx) {
   try {
     const path=new URL(request.url).pathname;
+    if(path==="/v1/events"&&request.method==="GET"&&request.headers.get("Upgrade")?.toLowerCase()==="websocket"){
+      if(!(await env.SYNC_LIMIT.limit({key:request.headers.get("CF-Connecting-IP")||"local"})).success)return error("slow_down",429);
+      const token=/^Bearer ([0-9a-f]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
+      if(!token)return error("unauthorized",401);
+      const device=await digest(token);
+      const row=await db(env,"SELECT account_id,expires FROM sessions WHERE digest=? AND expires>?",device,now).first();
+      if(!row)return error("unauthorized",401);
+      const key=request.headers.get("X-Zv-Key")||"";
+      if(key&&!/^[a-zA-Z0-9_-]{43}$/.test(key))return error("invalid",400);
+      return env.CHAT.getByName(row.account_id).fetch("https://chat.local/events",{headers:{Upgrade:"websocket","X-Device":device,"X-Key":key,"X-Expiry":String(row.expires)}});
+    }
     if(request.method!=="POST" || !["/v1/code","/v1/verify","/v1/me","/v1/logout","/v1/sync"].includes(path)) return error("not_found",404);
     if(!env.AUTH_SECRET || env.AUTH_SECRET.length<32) return error("unavailable",503);
     const key=request.headers.get("CF-Connecting-IP")||"local";
@@ -134,6 +147,7 @@ export default {
     await env.DB.batch([
       db(env,"DELETE FROM challenges WHERE created<=?",now-86400),
       db(env,"DELETE FROM encounters WHERE until<=?",now),
+      db(env,"DELETE FROM presence WHERE until<=?",now),
       db(env,"DELETE FROM invites WHERE until<=?",now),
       db(env,"DELETE FROM sessions WHERE expires<=?",now)
     ]);
@@ -163,6 +177,7 @@ async function sync(env,request,x,now,ctx){
   const self=await db(env,"SELECT account_id FROM sessions WHERE digest=? AND expires>?",device,now).first();
   if(!self)return error("unauthorized",401);
   const me=self.account_id, q=(sql,...args)=>db(env,sql,...args);
+  if(x.action!==undefined&&typeof x.action!=="string")return error("invalid",400);
   const action=x.action||"poll",target=x.target,work=[],wake=new Set();
   let joined=null;
   if(x.name!==undefined){
@@ -202,6 +217,12 @@ async function sync(env,request,x,now,ctx){
     if(x.room)work.push(q("UPDATE invites SET until=min(created+120,?) WHERE device=? AND room=? AND until>? AND until<?",now+28,device,x.room,now,now+17));
   }
   if(work.length)await env.DB.batch(work);
+  let directory={};
+  if(x.directory===true||action.startsWith("room_")){
+    directory=await saved(env,me,device,x,now,ctx);
+    if(directory instanceof Response)return directory;
+    joined=directory.joined;
+  }
   if(["add","remove","block","unblock","invite"].includes(action)){
     if(!isId(target)||target===me)return error("invalid",400);
     if(action==="add"){
@@ -225,7 +246,9 @@ async function sync(env,request,x,now,ctx){
       if(!r.meta.changes)return error("not_present",409);
       await q("DELETE FROM invites WHERE sender=? AND recipient=?",target,me).run();wake.add(me);
     }else{
-      if(typeof x.link!=="string"||!roomPattern.test(x.link)||x.room!==b64url(await crypto.subtle.digest("SHA-256",utf8.encode(x.link))))return error("invalid",400);
+      const savedLink=typeof x.link==="string"&&/^zvonilka:\/\/room\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(x.link);
+      const member=savedLink&&await q("SELECT 1 FROM members m JOIN rooms r ON r.id=m.room WHERE room=? AND account=? AND invite=?",savedLink[1],me,savedLink[2]).first();
+      if(typeof x.link!=="string"||(!roomPattern.test(x.link)&&!member)||x.room!==b64url(await crypto.subtle.digest("SHA-256",utf8.encode(x.link))))return error("invalid",400);
       const id=random(16),sealed=await protectLink(env,id,x.link);
       const result=await q(`INSERT INTO invites(id,sender,device,recipient,room,sealed,created,until)
         SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM book WHERE owner=? AND target=? AND contact=1)
@@ -245,8 +268,16 @@ async function sync(env,request,x,now,ctx){
         RETURNING sealed`,x.id,me,now,me).first();
     if(!row)return error("gone",409);
     if(action==="accept")joined=await protectLink(env,x.id,row.sealed,true);
+    if(joined?.startsWith("zvonilka://room/")){
+      directory=await saved(env,me,device,{action:"room_join",link:joined},now,ctx);
+      if(directory instanceof Response)return directory;
+    }
     wake.add(me);
-  }else if(action!=="poll" && !(action==="rename" && typeof x.name==="string"))return error("invalid",400);
+  }else if(action!=="poll" && !action.startsWith("room_") && !(action==="rename" && typeof x.name==="string"))return error("invalid",400);
+  if(env.CHAT&&ctx){
+    if(action!=="poll")ctx.waitUntil(env.CHAT.getByName(me).changed(device));
+    for(const user of wake)ctx.waitUntil(env.CHAT.getByName(user).changed(""));
+  }
   if(ctx&&env.FCM_SERVICE)for(const user of wake)ctx.waitUntil(notify(env,user,now).catch(()=>{}));
   const [profile,book,inbox,people]=await env.DB.batch([
     q("SELECT name FROM profiles WHERE account=?",me),
@@ -260,7 +291,7 @@ async function sync(env,request,x,now,ctx){
   // A chat outage must not turn a successfully claimed invitation into an error.
   let chat=null;
   if(x.chat&&name&&env.CHAT)try{chat=await exchange(env,me,name,device,x.chat,now);}catch{}
-  return json({me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat});
+  return json({...directory,me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat});
 }
 
 // HTTP v1 data-only invalidation. The app fetches the actual inbox using

@@ -651,3 +651,102 @@ fn mesh_iroh_without_ice() {
 fn mesh_public() {
     mesh(3, true, false)
 }
+#[test]
+fn saved_room_handoff_without_cloud() {
+    let (addr, stop) = rendezvous();
+    let policy = Policy {
+        mode: Mode::DirectOnly,
+        test_ws: Some(addr),
+        ..Policy::default()
+    };
+    let link = format!("zvonilka://room/{}/{}", "a".repeat(32), "b".repeat(32));
+    let mut group: Vec<_> = ["first", "second", "third"]
+        .map(|name| Internet::open(Some(&link), name, policy).unwrap())
+        .into_iter()
+        .collect();
+    let room = account::SavedRoom {
+        id: "a".repeat(32),
+        members: group
+            .iter()
+            .map(|g| account::RoomMember {
+                key: g.public_key.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for g in &group {
+        g.update_directory(&room);
+        g.mute(false);
+    }
+    for _ in 0..400 {
+        if group.iter().all(|g| {
+            g.participants()
+                .iter()
+                .filter(|p| p.state.path == Some(zvonilka_core::Path::Direct))
+                .count()
+                == 2
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for g in &group {
+        assert_eq!(
+            g.participants()
+                .iter()
+                .filter(|p| p.state.path == Some(zvonilka_core::Path::Direct))
+                .count(),
+            2
+        );
+    }
+    assert!(group[0].is_host());
+    let peer_id = group[1]
+        .participants()
+        .iter()
+        .find(|p| p.name == "third")
+        .unwrap()
+        .id;
+    stop.cancel();
+    drop(group.remove(0));
+    // No directory updates or signalling from here.
+    let mut heard = [0, 0];
+    for frame in 0..235 {
+        for (i, g) in group.iter().enumerate() {
+            let block = std::array::from_fn(|j| {
+                (((j as f32 / 2.)
+                    .floor()
+                    .mul_add(0.04 + ((frame + i * 3) % 17) as f32 * 0.006, frame as f32)
+                    .sin()
+                    * 3600.) as i16)
+                    .to_le_bytes()[j % 2]
+            });
+            g.input().push(block);
+            let audio = g.output().pop();
+            if frame > 170
+                && audio.is_some_and(|b| {
+                    b.chunks_exact(2)
+                        .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 400)
+                })
+            {
+                heard[i] += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group[0].is_host() && !group[1].is_host());
+    assert_eq!(
+        group[0]
+            .participants()
+            .iter()
+            .find(|p| p.name == "third")
+            .unwrap()
+            .id,
+        peer_id
+    );
+    assert!(
+        heard.iter().all(|n| *n > 15),
+        "{heard:?}, {:?}",
+        group[0].status()
+    );
+}

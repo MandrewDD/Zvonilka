@@ -12,6 +12,8 @@ final class Native {
     static native void share(boolean enabled);
     static native String journal();
     static native boolean accounts();
+    static native int events();
+    static native void watch(String token,String key);
     static native String chat(String cache,String command);
     static native String account(String request);
     static native void mute(boolean muted);

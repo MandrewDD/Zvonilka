@@ -20,6 +20,12 @@ const valid = x => {
 
 export default {
   async fetch(req,env) {
+    if (new URL(req.url).pathname==="/v1/watch" && req.headers.get("Upgrade")?.toLowerCase()==="websocket"){
+      const key=req.headers.get("X-Zv-Room");
+      if(!encoded(key,43))return response(null,400);
+      if(!(await env.LIMIT.limit({key:req.headers.get("CF-Connecting-IP")||"local"})).success)return response(null,429);
+      return env.SIGNALS.getByName(key).fetch(req);
+    }
     if (new URL(req.url).pathname !== "/v1/signal" || req.method !== "POST") return response(null,404);
     const key = req.headers.get("X-Zv-Room");
     if (!encoded(key,43) || !/^\d+$/.test(req.headers.get("Content-Length")||"") ||
@@ -34,6 +40,12 @@ export default {
 // idempotent even if the client lost the response after a write.
 export class Mailbox extends DurableObject {
   async fetch(req) {
+    if(req.headers.get("Upgrade")?.toLowerCase()==="websocket"){
+      if(this.ctx.getWebSockets().length>=4)return response(null,429);
+      const [client,server]=Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server);
+      return new Response(null,{status:101,webSocket:client});
+    }
     const x=await req.json().catch(()=>null);
     if (!valid(x)) return response(null,400);
     const store=this.ctx.storage, kv=store.kv;
@@ -50,6 +62,7 @@ export class Mailbox extends DurableObject {
       s={id:x.id,offer:x.data,answer:null,host:queue(),guest:queue(),until:now+24000};
       kv.put("pair",s);
       await store.setAlarm(s.until);
+      for(const ws of this.ctx.getWebSockets())try{ws.send("sync");}catch{}
       return response({});
     }
     if (!s || x.id!==s.id) return response(null,410);
@@ -78,6 +91,8 @@ export class Mailbox extends DurableObject {
     }
     return response({frames:peer.frames.slice(0,16)});
   }
+  webSocketMessage(ws){ws.close(1008,"Read only");}
+  webSocketClose(ws){if(ws.readyState===2)ws.close(1000);}
   async alarm() {
     const store=this.ctx.storage;
     const s=store.kv.get("pair");

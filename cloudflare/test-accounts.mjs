@@ -14,7 +14,7 @@ const config=JSON.parse(read("accounts.jsonc"));
 const inbox=new Map();
 let mailbox;
 const mf=new Miniflare(convertV4MiniflareOptions({
-  modules:["accounts-entry.mjs","accounts.mjs"].map(path=>({path,type:"ESModule",contents:read(path)})),
+  modules:["accounts-entry.mjs","accounts.mjs","saved.mjs"].map(path=>({path,type:"ESModule",contents:read(path)})),
   durableObjects:{CHAT:{className:"ChatBox",useSQLite:true}},
   compatibilityDate:config.compatibility_date,
   d1Databases:["DB"],ratelimits:Object.fromEntries(config.ratelimits.map(({name,...limit})=>[name,limit])),
@@ -119,7 +119,24 @@ try{
   const inv={action:"invite",target:b.account_id,link:"zvonilka://join/zv5_"+"k".repeat(64),room:(await import("node:crypto")).createHash("sha256").update("zvonilka://join/zv5_"+"k".repeat(64)).digest("base64url")};
   await sync(a,{...inv,room:"R".repeat(43)},400);
   await sync(b,{...inv,target:a.account_id},409);
+  const sub=token=>mf.dispatchFetch("https://local.test/v1/events",{headers:{Upgrade:"websocket",Authorization:"Bearer "+token,"X-Zv-Key":"b".repeat(43)}});
+  assert.equal((await sub("0".repeat(64))).status,401);
+  const channel=(await sub(b.token)).webSocket;
+  channel.accept();
+  const event=()=>new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error("event timeout")),2500);
+    channel.addEventListener("message",e=>{clearTimeout(timer);resolve(e.data)},{once:true});
+  });
+  const packet=event(), mid="c".repeat(32);
+  const sent=await sync(a,{chat:{key:"a".repeat(43),acks:[],to:b.account_id,ids:[mid],packets:[{id:mid,dest:"b".repeat(43),body:"a".repeat(70)}]}});
+  assert.equal(sent.chat.key,"b".repeat(43));
+  assert.equal(await packet,"sync");
+  assert.equal((await sync(b,{chat:{key:"b".repeat(43),acks:[]}})).chat.inbox[0].id,mid);
+  const arrival=event();
   await sync(a,inv);
+  assert.equal(await arrival,"sync");
+  channel.close();
+  console.log("OK: authenticated websocket, chat key, encrypted packet and invite wake");
   const msg=(await sync(b)).invites[0];
   assert.ok(msg.id&&!msg.link);
   assert.equal((await sync(b2)).invites[0].id,msg.id);
@@ -147,6 +164,36 @@ try{
   assert.equal((await sync(b)).invites.length,0);
   assert.equal((await sync(a,{action:"remove",target:b.account_id})).contacts.length,0);
   console.log("OK: live encounters, one-way contacts, invites, multiple devices, block, close, expiry");
+  const get=(who,x={},code=200)=>sync(who,{directory:true,...x},code);
+  const created=await get(a,{action:"room_create",title:"Вечерняя"});
+  const room=created.rooms[0],id=room.id;
+  assert.equal(created.joined,room.link);
+  assert.equal(room.owner,a.account_id);
+  await get(b,{action:"room_enter",id},403);
+  await sync(a,{name:"Alex",pairs:[{slot:1,mine,other}]});
+  await sync(a,add);
+  const savedInvite={action:"invite",target:b.account_id,link:room.link,room:(await import("node:crypto")).createHash("sha256").update(room.link).digest("base64url")};
+  await sync(a,savedInvite);
+  const received=(await sync(b)).invites[0];
+  assert.equal((await get(b,{action:"accept",id:received.id})).joined,room.link);
+  assert.equal((await get(b,{action:"room_join",link:room.link})).joined,room.link);
+  await get(b,{action:"room_rotate",id},403);
+  const rotated=(await get(a,{action:"room_rotate",id})).rooms[0];
+  assert.notEqual(rotated.link,room.link);
+  await get(b,{action:"room_join",link:room.link},409);
+  await get(a,{action:"room_admin",id,target:b.account_id,enabled:true});
+  assert.equal((await get(b,{action:"room_rename",id,title:"Ночь"})).rooms[0].title,"Ночь");
+  await get(b,{action:"room_delete",id},403);
+  const live={id,key:"X".repeat(43)};
+  assert.equal((await get(b,{live})).rooms[0].count,1);
+  assert.equal((await get(b2)).rooms[0].count,1);
+  assert.equal((await get(a,{live:{id,key:"Y".repeat(43)}})).rooms[0].members[0].key,live.key);
+  assert.equal((await get(b,{live:null})).rooms[0].count,1);
+  assert.equal((await get(a,{live:null})).rooms[0].count,0);
+  assert.equal((await get(b,{action:"room_forget",id})).rooms.length,0);
+  assert.equal((await get(b,{live})).liveError,id);
+  assert.equal((await get(a,{action:"room_delete",id})).rooms.length,0);
+  console.log("OK: permanent rooms, owner/admin, link rotation, multi-device list, presence, departure and removal");
   if(process.argv[2]){
     const dir=mkdtempSync(join(tmpdir(),"zv-mail-"));
     mailbox=join(dir,"test");

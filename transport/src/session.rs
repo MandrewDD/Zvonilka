@@ -8,6 +8,7 @@ use zvonilka_core::{Channel, MAX_PACKET};
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Signal {
     Roster(u64, Vec<String>),
+    Directory(Vec<String>),
     Quic(String, Vec<std::net::SocketAddr>, Option<String>),
     Diag(journal::Message),
     Limits(Mode),
@@ -417,6 +418,13 @@ impl Context {
                     let via_turn=turn_ok && (http || !ws_ok || stats.path==Some(Path::Turn));
                     let control=&lanes[if quic_ok {QUIC} else if via_turn {TURN} else {WS}];
                     let best=stats.path.and_then(|p|PATHS.iter().position(|v|*v==p)).unwrap_or(WS);
+                    if self.mesh.view.leader.load(Ordering::Acquire) && stats.path.is_some(){
+                        let roster=self.mesh.roster.borrow();
+                        if (roster.0!=sent_roster||refresh.is_none_or(|t|t.elapsed()>Duration::from_secs(30))) &&
+                            lanes[best].control(&mut ch,&Signal::Directory(roster.1.iter().map(|k|B64.encode(k)).collect())){
+                            refresh=Some(now);sent_roster=roster.0;
+                        }
+                    }
                     if self.mesh.root && e.host && stats.remote.is_some(){
                         let roster=self.mesh.roster.borrow();
                         if (roster.0!=sent_roster || refresh.is_none_or(|t|t.elapsed()>Duration::from_secs(5))) &&
@@ -543,6 +551,7 @@ impl Context {
                         let Ok(plain)=ch.open_probe(packet)else{continue};
                         let Ok(signal)=serde_json::from_slice::<Signal>(&plain)else{continue};
                         match signal{
+                            Signal::Directory(keys)=>self.mesh.hint(remote,keys),
                             Signal::Roster(n,keys)=>self.mesh.accept(n,keys,e),
                             Signal::Quic(k,ips,r) =>if let Some(tx)=&quic && let Some(addr)=self.mesh.quic.address(k,ips,r){
                                 if tx.borrow().as_ref().is_none_or(|a|a.id==addr.id){tx.send_replace(Some(addr));}

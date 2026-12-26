@@ -27,7 +27,7 @@ final class Chats {
     }
     boolean matches(String token){return session.equals(token);}
     JSONArray lines(){return lines;}
-    boolean active(){return recent||!focus.isEmpty();}
+    boolean active(){return recent;}
     void focus(String id){focus=id;}
     JSONObject outgoing(){return wire;}
     void merge(JSONObject incoming)throws Exception{

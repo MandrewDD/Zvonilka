@@ -219,7 +219,8 @@ impl App {
             "Ссылка"
         };
         let space = if copied { 115. } else { 75. };
-        let name = format!("{} Room", room.owner);
+        let name = room.title(&self.account.data);
+        let saved = room.saved(&self.account.data).cloned();
         limited(
             ui,
             rect(x, y + 7., w - space - 8., 42.),
@@ -325,9 +326,40 @@ impl App {
                             }
                         }
                     }
+                    if let Some(s) = &saved {
+                        let mut first = true;
+                        for p in s
+                            .members
+                            .iter()
+                            .filter(|m| m.key.is_empty() && m.id != self.account.data.me)
+                        {
+                            if first {
+                                ui.add_space(12.);
+                                ui.label(RichText::new("Вне звонка").color(DIM));
+                                first = false;
+                            }
+                            let (row, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 34.),
+                                Sense::hover(),
+                            );
+                            let label = if p.id == s.owner {
+                                format!("{} · Владелец", p.name)
+                            } else {
+                                p.name.clone()
+                            };
+                            limited(
+                                ui,
+                                row.with_min_x(row.left() + 38.),
+                                &label,
+                                14.,
+                                false,
+                                DIM,
+                            );
+                        }
+                    }
                 });
         });
-        if room.members.len() == 1 && area.height() > 100. {
+        if saved.is_none() && room.members.len() == 1 && area.height() > 100. {
             center(
                 ui,
                 area.translate(vec2(0., 22.)),

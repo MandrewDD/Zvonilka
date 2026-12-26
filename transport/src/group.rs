@@ -21,11 +21,44 @@ pub struct Participant {
 }
 #[derive(Default)]
 pub(super) struct View {
+    directory: Mutex<Vec<Peer>>,
+    pub(super) leader: AtomicBool,
+    coordinator: Mutex<Option<Peer>>,
+    last_hint: Mutex<Option<Instant>>,
     peers: Mutex<Vec<Participant>>,
     gains: Mutex<BTreeMap<u32, u32>>,
     network: AtomicU32,
 }
 impl Internet {
+    pub fn presence(&self) -> Option<Value> {
+        self.saved_id
+            .as_ref()
+            .map(|id| json!({"id":id,"key":self.public_key}))
+    }
+    pub fn is_host(&self) -> bool {
+        self.host || self.view.leader.load(Ordering::Acquire)
+    }
+    pub fn update_directory(&self, room: &account::SavedRoom) {
+        if self.saved_id.as_ref() != Some(&room.id) {
+            return;
+        }
+        let mut keys = vec![];
+        for p in &room.members {
+            if p.key.is_empty() {
+                continue;
+            }
+            let Some(k) = B64.decode(&p.key).ok().and_then(|v| Peer::try_from(v).ok()) else {
+                return;
+            };
+            if keys.contains(&k) || keys.len() >= 10 {
+                return;
+            }
+            keys.push(k);
+        }
+        if keys.iter().any(|k| B64.encode(k) == self.public_key) {
+            *self.view.directory.lock().unwrap() = keys;
+        }
+    }
     pub fn participants(&self) -> Vec<Participant> {
         let mut ps = self.view.peers.lock().unwrap().clone();
         let gains = self.view.gains.lock().unwrap();
@@ -143,6 +176,28 @@ pub(super) struct Mesh {
     pub cache: Arc<Mutex<Option<(Instant, relay::Credentials)>>>,
 }
 impl Mesh {
+    // Only the locally elected host can signal that an event was missed.
+    // Unknown keys never grant access: authenticate the new roster via sync.
+    pub fn hint(&self, from: Peer, keys: Vec<String>) {
+        if keys.len() > MAX_GUESTS + 1 || *self.view.coordinator.lock().unwrap() != Some(from) {
+            return;
+        }
+        let Some(peers) = keys
+            .iter()
+            .map(|k| B64.decode(k).ok()?.try_into().ok())
+            .collect::<Option<Vec<Peer>>>()
+        else {
+            return;
+        };
+        if *self.view.directory.lock().unwrap() == peers {
+            return;
+        }
+        let mut last = self.view.last_hint.lock().unwrap();
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            *last = Some(Instant::now());
+            events::invalidate();
+        }
+    }
     pub fn full(&self, p: Peer) -> bool {
         let r = self.roster.borrow();
         r.1.len() >= MAX_GUESTS && !r.1.contains(&p)
@@ -209,6 +264,7 @@ impl Drop for Leg {
     }
 }
 pub(super) struct Manager {
+    pub permanent: bool,
     pub journal: SessionJournal,
     pub view: Arc<View>,
     pub local: Endpoint,
@@ -289,12 +345,16 @@ impl Manager {
         };
         let mut id = 1;
         let mut legs = BTreeMap::<Peer, Leg>::new();
-        let first = self.start(id, base.clone());
-        let mut listener = if host {
-            Some(first)
-        } else {
-            legs.insert(owner, first);
+        let mut listener = if self.permanent {
             None
+        } else {
+            let first = self.start(id, base.clone());
+            if host {
+                Some(first)
+            } else {
+                legs.insert(owner, first);
+                None
+            }
         };
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -331,7 +391,48 @@ impl Manager {
                 epoch = base.network();
                 base.quic.changed();
             }
-            if host {
+            let mut leader = owner;
+            if self.permanent {
+                // A directory refresh never restarts a working pair. Even when
+                // discovery stops, media and host succession run locally.
+                let peers = self.view.directory.lock().unwrap().clone();
+                legs.retain(|p, l| peers.contains(p) || l.state.borrow().path.is_some());
+                for &p in &peers {
+                    if p != me && !legs.contains_key(&p) && legs.len() < MAX_GUESTS {
+                        id += 1;
+                        legs.insert(
+                            p,
+                            self.start(
+                                id,
+                                Mesh {
+                                    root: false,
+                                    pin: Some(p),
+                                    ..base.clone()
+                                },
+                            ),
+                        );
+                    }
+                }
+                leader = peers
+                    .iter()
+                    .copied()
+                    .find(|p| {
+                        *p == me || legs.get(p).is_some_and(|l| l.state.borrow().path.is_some())
+                    })
+                    .unwrap_or(me);
+                *self.view.coordinator.lock().unwrap() = Some(leader);
+                self.view.leader.store(leader == me, Ordering::Release);
+                if leader == me {
+                    roster.send_if_modified(|r| {
+                        if r.1 == peers {
+                            return false;
+                        }
+                        r.0 += 1;
+                        r.1 = peers;
+                        true
+                    });
+                }
+            } else if host {
                 legs.retain(|_, l| !l.state.borrow().ended && l.state.has_changed().is_ok());
                 let incoming = listener.as_ref().and_then(|l| l.state.borrow().peer);
                 if let Some(p) = incoming {
@@ -413,7 +514,7 @@ impl Manager {
                 if let Some((name, muted)) = state.remote.clone() {
                     active.push(Participant {
                         id: l.id,
-                        owner: p == owner,
+                        owner: p == leader,
                         name,
                         muted,
                         volume,
@@ -429,7 +530,7 @@ impl Manager {
                 }));
             }
             active.sort_by_key(|p| (!p.owner, p.id));
-            let primary = active
+            let mut primary = active
                 .iter()
                 .find(|p| p.state.path.is_some())
                 .or(active.first())
@@ -441,6 +542,13 @@ impl Manager {
                         .map(|l| l.state.borrow().clone())
                 })
                 .unwrap_or_default();
+            if self.permanent {
+                primary.ended = false;
+                primary.mode = self.local.policy.mode;
+                if legs.is_empty() {
+                    primary.reason = "Ждём собеседника";
+                }
+            }
             *self.view.peers.lock().unwrap() = active;
             self.status.send_replace(primary);
         }

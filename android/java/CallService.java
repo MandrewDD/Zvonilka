@@ -27,6 +27,16 @@ public final class CallService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     static boolean start(Context context, String invite, String user, int mode) {
+        if(active!=null&&active.running&&link!=null&&invite.startsWith("zvonilka://room/")){
+            if(invite.equals(link))return true;
+            active.setMuted(true);
+            Native.leave();
+            link=Native.open(invite,user,mode);
+            if(link==null){active.stopSelf();return false;}
+            Native.share(context.getSharedPreferences("voice",MODE_PRIVATE).getBoolean("analytics",false));
+            host=false;
+            return true;
+        }
         if (active != null || link != null) return false;
         Native.init(context.getApplicationContext());
         link = Native.open(invite, user, mode);
@@ -203,6 +213,7 @@ public final class CallService extends Service {
         }
         active = null;
         link = null;
+        Social.visibility(Social.visible);
         Social.tick(this,true);
         super.onDestroy();
     }
