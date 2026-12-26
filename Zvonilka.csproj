@@ -10,7 +10,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Prefer32Bit>false</Prefer32Bit>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
-    <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**;launcher/**;transport/target/**;desktop/target/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Net.Http" />

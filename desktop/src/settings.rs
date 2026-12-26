@@ -198,9 +198,9 @@ impl App {
                         ui,
                         rect(x, y + 401., w, 44.),
                         "Интернет",
-                        "Недоступен в локальной версии",
+                        "При отключении — только на этом ПК",
                         &mut self.prefs.internet,
-                        false,
+                        self.room.is_none(),
                     );
                     switch(
                         ui,
@@ -214,7 +214,11 @@ impl App {
                     text(
                         ui,
                         pos2(x, y + 549.),
-                        "Проверка локального соединения.",
+                        if self.prefs.internet {
+                            "Канал и счётчики звука во время звонка."
+                        } else {
+                            "Проверка локального соединения."
+                        },
                         13.,
                         false,
                         DIM,
@@ -238,8 +242,16 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.report = crate::room::check();
-                        self.message(self.report.clone());
+                        if let Some(net) = self.room.as_ref().and_then(|r| r.net.as_ref()) {
+                            let s = net.status();
+                            self.report = s.report();
+                            self.message(format!("{} · ↑ {} ↓ {}", s.label(), s.sent, s.received));
+                        } else if self.prefs.internet {
+                            self.message("Для проверки войдите в комнату");
+                        } else {
+                            self.report = crate::room::check();
+                            self.message(self.report.clone());
+                        }
                     }
                     if label_button(
                         ui,
@@ -251,6 +263,9 @@ impl App {
                     )
                     .clicked()
                     {
+                        if let Some(net) = self.room.as_ref().and_then(|r| r.net.as_ref()) {
+                            self.report = net.status().report();
+                        }
                         if self.report.is_empty() {
                             self.message("Сначала выполните проверку");
                         } else {

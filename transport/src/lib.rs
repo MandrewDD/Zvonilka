@@ -1,0 +1,266 @@
+//! Zvonilka two-party internet transport. Audio, signalling and route
+//! health run independently of the UI and of the OS window event loop.
+mod ice;
+mod media;
+mod relay;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+use zvonilka_core::{Call, DeviceKey, Path, Peer, SessionId};
+
+const PREFIX: &str = "zvonilka://join/zv4_";
+const INVALID: &str = "Нужна ссылка из интернет-версии Rust";
+const ERR: &str = "Не удалось запустить соединение";
+pub type Block = [u8; 640];
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub remote: Option<(String, bool)>,
+    pub path: Option<Path>,
+    pub tls: bool,
+    pub reason: &'static str,
+    pub sent: u64,
+    pub received: u64,
+    pub retries: u32,
+    pub candidates: [u32; 2],
+    pub rounds: u32,
+    pub reflexive: [u32; 2],
+    pub turn: &'static str,
+    pub direct: &'static str,
+    pub ended: bool,
+}
+impl Status {
+    pub fn label(&self) -> &'static str {
+        match self.path {
+            Some(Path::Direct) => "Напрямую · ICE UDP",
+            Some(Path::Turn) if self.tls => "TURN · TLS",
+            Some(Path::Turn) => "TURN · UDP",
+            Some(Path::WebSocket) => "WebSocket",
+            _ => self.reason,
+        }
+    }
+    pub fn report(&self) -> String {
+        format!(
+            "Звонилка Rust\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            self.label(),
+            self.direct,
+            self.rounds,
+            self.candidates[0],
+            self.candidates[1],
+            self.reflexive[0],
+            self.reflexive[1],
+            self.turn,
+            self.sent,
+            self.received,
+            self.retries
+        )
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Policy {
+    no_direct: bool,
+    no_turn: bool,
+    no_wss_media: bool,
+    tls_only: bool,
+    direct_delay: Duration,
+    retry_after: Option<Duration>,
+    guest_only_pass: bool,
+}
+struct Endpoint {
+    host: bool,
+    key: DeviceKey,
+    owner: Peer,
+    id: SessionId,
+    room: String,
+    name: String,
+    policy: Policy,
+}
+impl Endpoint {
+    fn new(
+        invite: Option<&str>,
+        name: &str,
+        policy: Policy,
+    ) -> Result<(Self, String), &'static str> {
+        let key = DeviceKey::generate().map_err(|_| ERR)?;
+        let (owner, id) = if let Some(text) = invite {
+            let short = text
+                .trim()
+                .strip_prefix(PREFIX)
+                .filter(|s| s.len() == 64)
+                .ok_or(INVALID)?;
+            let bytes: [u8; 48] = B64
+                .decode(short)
+                .map_err(|_| INVALID)?
+                .try_into()
+                .map_err(|_| INVALID)?;
+            (
+                bytes[16..].try_into().unwrap(),
+                bytes[..16].try_into().unwrap(),
+            )
+        } else {
+            (
+                key.public(),
+                Call::start(key.public()).map_err(|_| ERR)?.id(),
+            )
+        };
+        let mut data = id.to_vec();
+        data.extend(owner);
+        let link = format!("{PREFIX}{}", B64.encode(&data));
+        let room = format!("zv1-{}", B64.encode(Sha256::digest(&data)));
+        Ok((
+            Self {
+                host: invite.is_none(),
+                key,
+                owner,
+                id,
+                room,
+                name: display_name(name),
+                policy,
+            },
+            link,
+        ))
+    }
+}
+
+pub fn display_name(name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
+    if s.is_empty() {
+        "Ноу нейм".to_owned()
+    } else {
+        s
+    }
+}
+pub struct Internet {
+    pub host: bool,
+    pub link: String,
+    status: watch::Receiver<Status>,
+    shared: Arc<Audio>,
+    cancel: CancellationToken,
+    done: std::sync::mpsc::Receiver<()>,
+}
+struct Audio {
+    muted: AtomicBool,
+    source: mpsc::Sender<Block>,
+    sink: Mutex<std::sync::mpsc::Receiver<Block>>,
+}
+pub struct AudioIn(Arc<Audio>);
+impl AudioIn {
+    pub fn push(&self, samples: Block) {
+        if !self.0.muted.load(Ordering::Relaxed) {
+            let _ = self.0.source.try_send(samples);
+        }
+    }
+}
+pub struct AudioOut(Arc<Audio>);
+impl AudioOut {
+    pub fn pop(&self) -> Option<Block> {
+        self.0.sink.try_lock().ok()?.try_recv().ok()
+    }
+}
+struct Context {
+    local: Endpoint,
+    status: watch::Sender<Status>,
+    audio: Arc<Audio>,
+    mic: mpsc::Receiver<Block>,
+    out: std::sync::mpsc::SyncSender<Block>,
+    stop: CancellationToken,
+}
+impl Internet {
+    pub fn start(invite: Option<&str>, name: &str) -> Result<Self, &'static str> {
+        Self::open(invite, name, Policy::default())
+    }
+    fn open(invite: Option<&str>, name: &str, policy: Policy) -> Result<Self, &'static str> {
+        let (local, link) = Endpoint::new(invite, name, policy)?;
+        let host = local.host;
+        let (tx, status) = watch::channel(Status {
+            reason: "Подключение…",
+            ..Default::default()
+        });
+        let cancel = CancellationToken::new();
+        let (source, mic) = mpsc::channel(6);
+        let (out, sink) = std::sync::mpsc::sync_channel(5);
+        let shared = Arc::new(Audio {
+            source,
+            sink: Mutex::new(sink),
+            muted: AtomicBool::new(true),
+        });
+        let mut context = Context {
+            local,
+            status: tx,
+            audio: shared.clone(),
+            mic,
+            out,
+            stop: cancel.clone(),
+        };
+        let (finished, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("zv-call".into())
+            .spawn(move || {
+                // reqwest, tungstenite and TURN share the same ring provider.
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                if let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(context.run());
+                    let _ = finished.send(());
+                    rt.shutdown_timeout(Duration::from_secs(1));
+                }
+            })
+            .map_err(|_| ERR)?;
+        Ok(Self {
+            host,
+            link,
+            status,
+            shared,
+            cancel,
+            done,
+        })
+    }
+    pub fn input(&self) -> AudioIn {
+        AudioIn(self.shared.clone())
+    }
+    pub fn output(&self) -> AudioOut {
+        AudioOut(self.shared.clone())
+    }
+    pub fn mute(&self, mute: bool) {
+        self.shared.muted.store(mute, Ordering::Relaxed);
+    }
+    pub fn status(&self) -> Status {
+        let mut s = self.status.borrow().clone();
+        if self.status.has_changed().is_err() && !s.ended {
+            s.ended = true;
+            s.reason = "Сбой сетевой службы";
+        }
+        s
+    }
+}
+impl Drop for Internet {
+    fn drop(&mut self) {
+        self.mute(true);
+        self.cancel.cancel();
+        // Leave time for the encrypted goodbye even when closing the window.
+        let _ = self.done.recv_timeout(Duration::from_millis(140));
+    }
+}
+
+type Fallible<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

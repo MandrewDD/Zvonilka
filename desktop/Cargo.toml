@@ -1,10 +1,11 @@
 [package]
 name = "zvonilka-desktop"
-version = "0.1.0"
+version = "0.6.0"
 edition = "2024"
 publish = false
 
 [dependencies]
+zvonilka-net = { path = '../transport' }
 zvonilka-core = { path = "../engine" }
 eframe = { version = "0.32.3", default-features = false, features = ["glow","default_fonts","x11","wayland"] }
 arboard = { version = "3.6", default-features = false }

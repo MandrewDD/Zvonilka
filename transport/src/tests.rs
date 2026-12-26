@@ -1,0 +1,148 @@
+use super::*;
+use std::{thread::sleep, time::Instant};
+fn check(policy: Policy, wanted: &[Path]) {
+    let host = Internet::open(None, "host", policy).unwrap();
+    let guest = Internet::open(Some(&host.link), "guest", policy).unwrap();
+    let sources = [host.input(), guest.input()];
+    let sinks = [host.output(), guest.output()];
+    let mut previous = [None; 2];
+    let mut played = [0; 2];
+    host.mute(false);
+    guest.mute(false);
+    let start = Instant::now();
+    let mut step = 0;
+    let mut n = 0;
+    while start.elapsed() < Duration::from_secs(24) {
+        n += 1;
+        let s = [host.status(), guest.status()];
+        for i in 0..2 {
+            if s[i].path != previous[i] || n % 200 == 0 {
+                println!("{}ms {i} {}", start.elapsed().as_millis(), s[i].report());
+                previous[i] = s[i].path;
+            }
+            let b = std::array::from_fn(|j| {
+                (((((j / 2) as f32)
+                    * (if i == 0 { 0.15708 } else { 0.31416 })
+                    * (1.0 + (n % 11) as f32 * 0.032))
+                    .sin()
+                    * 4500.) as i16)
+                    .to_le_bytes()[j % 2]
+            });
+            sources[i].push(b);
+            if let Some(frame) = sinks[i].pop()
+                && s[i].path == Some(wanted[step])
+                && frame
+                    .chunks_exact(2)
+                    .any(|a| i16::from_le_bytes([a[0], a[1]]).unsigned_abs() > 800)
+            {
+                played[i] += 1;
+            }
+        }
+        if played.iter().all(|x| *x >= 25) {
+            println!(
+                "{}ms decoded audio frames {:?}",
+                start.elapsed().as_millis(),
+                played
+            );
+            step += 1;
+            if step == wanted.len() {
+                if policy.tls_only {
+                    assert!(s.iter().all(|x| x.tls));
+                }
+                drop(host);
+                for _ in 0..60 {
+                    if guest.status().ended {
+                        return;
+                    }
+                    sleep(Duration::from_millis(50));
+                }
+                panic!("owner left but guest still present")
+            }
+            played = [0; 2];
+        }
+        sleep(Duration::from_millis(20));
+    }
+    panic!("failed at {:?}: {played:?}", wanted[step])
+}
+#[test]
+#[ignore]
+fn internet_turn_retry() {
+    check(
+        Policy {
+            direct_delay: Duration::from_secs(60),
+            retry_after: Some(Duration::from_secs(5)),
+            guest_only_pass: true,
+            ..Default::default()
+        },
+        &[Path::Turn, Path::Direct],
+    );
+}
+#[test]
+#[ignore]
+fn internet_direct() {
+    check(
+        Policy {
+            no_turn: true,
+            no_wss_media: true,
+            ..Default::default()
+        },
+        &[Path::Direct],
+    );
+}
+#[test]
+#[ignore]
+fn internet_turn() {
+    check(
+        Policy {
+            no_direct: true,
+            no_wss_media: true,
+            guest_only_pass: true,
+            ..Default::default()
+        },
+        &[Path::Turn],
+    );
+}
+#[test]
+#[ignore]
+fn internet_tls() {
+    check(
+        Policy {
+            no_direct: true,
+            no_wss_media: true,
+            tls_only: true,
+            ..Default::default()
+        },
+        &[Path::Turn],
+    );
+}
+#[test]
+#[ignore]
+fn internet_upgrade() {
+    check(
+        Policy {
+            direct_delay: Duration::from_secs(4),
+            no_turn: true,
+            ..Default::default()
+        },
+        &[Path::WebSocket, Path::Direct],
+    );
+}
+#[test]
+fn link_is_private() {
+    let (a, link) = Endpoint::new(None, "", Policy::default()).unwrap();
+    let (b, _) = Endpoint::new(Some(&link), "x", Policy::default()).unwrap();
+    assert!(
+        a.room == b.room && a.id == b.id && a.owner == b.owner && a.key.public() != b.key.public()
+    );
+    assert!(!link.contains(&a.room));
+    assert!(Endpoint::new(Some("zvonilka://join/zv3_"), "", Policy::default()).is_err());
+}
+#[test]
+fn silence() {
+    let mut c = media::Codec::new().unwrap();
+    let mut out = [0; 512];
+    for _ in 0..20 {
+        c.encode([0; 640], &mut out);
+    }
+    assert!(c.encode([0; 640], &mut out).is_none());
+}

@@ -91,3 +91,39 @@ fn preview_rejects_real_invites() {
     assert_eq!(wire::display_name("   "), "Ноу нейм");
     assert_eq!(wire::display_name("12345678901234567890123456").len(), 24);
 }
+
+#[test]
+#[ignore]
+fn internet_room_status_and_remote_leave() {
+    // No audio devices, clipboard writes or recordings during this check.
+    let host = zvonilka_net::Internet::start(None, "Владелец").unwrap();
+    let mut t = UiTest::new();
+    t.app.demo = false;
+    t.app.online(Some(&host.link));
+    t.app.room.as_mut().unwrap().deaf = true;
+    let start = Instant::now();
+    loop {
+        t.frame(vec![]);
+        let room = t.app.room.as_ref().unwrap();
+        assert!(room.mute);
+        if room.net.as_ref().unwrap().status().path == Some(zvonilka_core::Path::Direct)
+            && room.members.len() == 2
+            && room.members[0].symbol == "direct"
+        {
+            assert_eq!(room.owner, "Владелец");
+            assert!(!room.members[0].me && room.members[1].me);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    drop(host);
+    for _ in 0..100 {
+        t.frame(vec![]);
+        if t.app.room.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    panic!("guest remained in closed room");
+}

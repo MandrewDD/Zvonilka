@@ -52,6 +52,9 @@ impl App {
         }
     }
     pub fn home(&mut self, ui: &mut Ui, r: Rect) {
+        if self.updater.is_some() {
+            ui.disable();
+        }
         let (x, w) = (r.left(), r.width());
         let top = r.top() + ((r.height() - 272.) / 2.).max(4.);
         text(ui, pos2(x, top + 10.), "Имя пользователя", 14., false, INK);
@@ -112,9 +115,10 @@ impl App {
             limited(ui, rect(x, footer - 53., w, 30.), status, 12.5, false, DIM);
         }
         let build = rect(x, footer - 18., 131., 36.);
-        if hit(ui, "version", build)
-            .on_hover_text("Показать демо комнаты с шестью участниками")
-            .clicked()
+        if self.demo
+            && hit(ui, "version", build)
+                .on_hover_text("Показать демо комнаты с шестью участниками")
+                .clicked()
         {
             self.notice = None;
             self.room = Some(Room::example());
@@ -123,9 +127,13 @@ impl App {
             ui,
             build.left_center(),
             if self.demo {
-                "v0.1.0 · Демо"
+                concat!("v", env!("CARGO_PKG_VERSION"), " · Демо")
             } else {
-                "v0.1.0 · Локально"
+                if self.prefs.internet {
+                    concat!("v", env!("CARGO_PKG_VERSION"), " · Rust")
+                } else {
+                    "Локально"
+                }
             },
             13.,
             false,
@@ -133,7 +141,7 @@ impl App {
         );
         let update = rect(r.right() - 84., footer - 18., 84., 36.);
         if button(ui, "update", update, Color32::TRANSPARENT).clicked() {
-            self.message("В прототипе обновление отключено");
+            self.check_update();
         }
         icon(
             ui,
@@ -192,12 +200,16 @@ impl App {
             LIGHT,
         );
         let sy = y + 58.;
+        let state = room.net.as_ref().map(|net| net.status());
         icon(
             ui,
             "signal",
             pos2(x + 7., sy),
             15.,
-            if room.members.len() > 1 {
+            if state
+                .as_ref()
+                .map_or(room.members.len() > 1, |s| s.path.is_some())
+            {
                 c(0xacd66e)
             } else {
                 DIM
@@ -222,6 +234,12 @@ impl App {
                 &status
             } else if room.demo {
                 "Демо · Напрямую · ICE UDP"
+            } else if let Some(s) = &state {
+                if s.path.is_some() {
+                    "На связи"
+                } else {
+                    s.reason
+                }
             } else if room.members.len() > 1 {
                 "На связи · Локально"
             } else {
@@ -250,7 +268,11 @@ impl App {
             center(
                 ui,
                 area.translate(vec2(0., 22.)),
-                "Ждём собеседника",
+                if room.net.as_ref().is_some_and(|n| !n.host) {
+                    "Подключение…"
+                } else {
+                    "Ждём собеседника"
+                },
                 13.,
                 false,
                 DIM,

@@ -5,6 +5,7 @@ use crate::{
 };
 use eframe::egui::{Context, Key};
 use std::time::{Duration, Instant};
+use zvonilka_net::Internet;
 
 pub struct Member {
     pub name: String,
@@ -55,6 +56,7 @@ pub struct Room {
     pub deaf: bool,
     pub talking: bool,
     pub demo: bool,
+    pub net: Option<Internet>,
     local: Option<Local>,
     mic: Option<Capture>,
     speaker: Option<Playback>,
@@ -74,6 +76,7 @@ impl Room {
             demo: local.is_none(),
             mic: None,
             speaker: None,
+            net: None,
             local,
             device_names: Default::default(),
             last_output: Instant::now(),
@@ -153,10 +156,36 @@ fn held(ctx: &Context, key: &str) -> bool {
 }
 
 impl App {
+    pub(crate) fn online(&mut self, invite: Option<&str>) {
+        let name = zvonilka_net::display_name(&self.prefs.name);
+        match Internet::start(invite, &name) {
+            Ok(net) => {
+                let host = net.host;
+                let mut me = Member::new(&name, true, host);
+                if !host {
+                    me.route.clear();
+                    me.symbol = "";
+                }
+                let mut room = Room::new(if host { name } else { "…".into() }, vec![me], None);
+                room.demo = false;
+                room.mute = true;
+                room.net = Some(net);
+                self.room = Some(room);
+                self.notice = None;
+                if host {
+                    self.copy_invite();
+                }
+            }
+            Err(msg) => self.message(msg),
+        }
+    }
     pub fn host(&mut self) {
         if self.demo {
             self.room = Some(Room::example());
             return;
+        }
+        if self.prefs.internet {
+            return self.online(None);
         }
         match Local::new(None) {
             Ok(local) => {
@@ -177,9 +206,12 @@ impl App {
             return;
         }
         let Ok(link) = arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) else {
-            self.message("Скопируйте локальную ссылку на комнату");
+            self.message("Скопируйте ссылку на комнату");
             return;
         };
+        if self.prefs.internet {
+            return self.online(Some(&link));
+        }
         match Local::new(Some(&link)) {
             Ok(local) => {
                 self.room = Some(Room::new(
@@ -193,12 +225,17 @@ impl App {
         }
     }
     pub fn copy_invite(&mut self) {
-        let Some(local) = self.room.as_ref().and_then(|r| r.local.as_ref()) else {
+        let Some(link) = self.room.as_ref().and_then(|r| {
+            r.net
+                .as_ref()
+                .map(|n| &n.link)
+                .or_else(|| r.local.as_ref().map(|l| &l.link))
+        }) else {
             self.message("Демонстрационная комната");
             return;
         };
         let success = arboard::Clipboard::new()
-            .and_then(|mut cb| cb.set_text(local.link.clone()))
+            .and_then(|mut cb| cb.set_text(link.clone()))
             .is_ok();
         self.message(if success {
             "Ссылка скопирована"
@@ -213,13 +250,46 @@ impl App {
         let radio = self.prefs.radio;
         room.talking =
             !room.mute && (!radio || (!self.editing_key && held(ctx, &self.prefs.hotkey)));
-        let Some(local) = &mut room.local else {
+        if room.demo {
             if let Some(me) = room.members.iter_mut().find(|m| m.me) {
                 me.muted = !room.talking;
             }
             ctx.request_repaint_after(Duration::from_millis(75));
             return;
         };
+        if let Some(net) = &room.net {
+            let state = net.status();
+            if state.ended {
+                self.room = None;
+                self.message(state.reason);
+                return;
+            }
+            if let Some((name, mute)) = &state.remote {
+                let other = usize::from(net.host);
+                if room.members.len() == 1 {
+                    room.members
+                        .insert(other, Member::new(name, false, !net.host));
+                    room.owner = room.members[0].name.clone();
+                    self.notice = None;
+                }
+                let peer = &mut room.members[other];
+                peer.muted = *mute;
+                peer.route = state.label().into();
+                peer.symbol = match state.path {
+                    Some(zvonilka_core::Path::Direct) => "direct",
+                    Some(zvonilka_core::Path::Turn) => "cloud",
+                    Some(zvonilka_core::Path::WebSocket) => "ws",
+                    _ => "",
+                };
+                if room.last_output.elapsed() > Duration::from_millis(250) {
+                    peer.level = 0.;
+                }
+            } else if room.members.len() > 1 {
+                room.members.retain(|m| m.me);
+                room.mute = true;
+                room.talking = false;
+            }
+        }
         let names = (
             self.prefs.input.clone(),
             self.prefs.output.clone(),
@@ -237,7 +307,12 @@ impl App {
         if !connected || room.mute {
             room.mic = None;
         } else if room.mic.is_none() {
-            room.mic = Capture::new(&self.prefs.input, self.prefs.filters, self.prefs.gain);
+            room.mic = Capture::new(
+                &self.prefs.input,
+                self.prefs.filters,
+                self.prefs.gain,
+                room.net.as_ref().map(Internet::input),
+            );
             if room.mic.is_none() {
                 room.mute = true;
                 room.talking = false;
@@ -248,12 +323,45 @@ impl App {
             room.speaker = None;
             room.play_error = false;
         } else if room.speaker.is_none() && !room.play_error {
-            room.speaker = Playback::new(&self.prefs.output);
+            room.speaker =
+                Playback::new(&self.prefs.output, room.net.as_ref().map(Internet::output));
             if room.speaker.is_none() {
                 room.play_error = true;
                 problem = Some("Выход звука недоступен");
             }
         }
+        if let Some(net) = &room.net {
+            net.mute(!room.talking || !connected);
+            let me = &mut room.members[usize::from(!net.host && connected)];
+            me.muted = !room.talking;
+            if let Some(mic) = &room.mic {
+                while let Ok(block) = mic.frames.try_recv() {
+                    if room.talking {
+                        me.signal(&block);
+                    }
+                }
+            }
+            if connected {
+                let peer = &mut room.members[usize::from(net.host)];
+                if let Some(play) = &room.speaker {
+                    play.volume
+                        .store(peer.volume, std::sync::atomic::Ordering::Relaxed);
+                    while let Ok(frame) = play.meter.try_recv() {
+                        peer.signal(&frame);
+                        room.last_output = Instant::now();
+                    }
+                } else {
+                    let out = net.output();
+                    while out.pop().is_some() {}
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(if connected { 24 } else { 100 }));
+            if let Some(msg) = problem {
+                self.message(msg);
+            }
+            return;
+        }
+        let Some(local) = &mut room.local else { return };
         let mine = usize::from(!local.host && connected);
         let me = &mut room.members[mine];
         me.muted = !room.talking;

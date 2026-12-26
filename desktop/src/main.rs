@@ -37,7 +37,7 @@ impl Default for Preferences {
             gain: true,
             radio: false,
             hotkey: "Ё".into(),
-            internet: false,
+            internet: true,
             forward: false,
         }
     }
@@ -48,13 +48,45 @@ impl Preferences {
             .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
-        Some(root.join("Zvonilka-Rust").join("preview.json"))
+        Some(root.join("Zvonilka-Rust").join("settings.json"))
     }
     fn load() -> Self {
         Self::path()
             .and_then(|file| std::fs::read(file).ok())
             .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+            .unwrap_or_else(|| Self::legacy().unwrap_or_default())
+    }
+    fn legacy() -> Option<Self> {
+        let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Zvonilka/settings.json");
+        let old: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let mut p = Self::default();
+        if let Some(s) = old["Name"].as_str() {
+            p.name = s.chars().take(24).collect();
+        }
+        p.filters = old["Filters"].as_bool().unwrap_or(true);
+        p.gain = old["Gain"].as_bool().unwrap_or(true);
+        p.radio = old["Radio"].as_bool().unwrap_or(false);
+        p.internet = old["Internet"].as_bool().unwrap_or(true);
+        p.hotkey = match old["KeyCode"].as_u64() {
+            Some(32) => "Пробел".into(),
+            Some(v @ (48..=57 | 65..=90)) => (v as u8 as char).to_string(),
+            _ => "Ё".into(),
+        };
+        let devices = audio::devices();
+        for (name, key, list) in [
+            (&mut p.input, "Input", &devices[0]),
+            (&mut p.output, "Output", &devices[1]),
+        ] {
+            if let Some(s) = old[key].as_str().filter(|v| !v.is_empty()) {
+                let mut found = list.iter().filter(|x| x.starts_with(s));
+                if let Some(one) = found.next()
+                    && found.next().is_none()
+                {
+                    name.clone_from(one);
+                }
+            }
+        }
+        Some(p)
     }
     fn save(&self) -> std::io::Result<()> {
         let file = Self::path().ok_or_else(|| std::io::Error::other("settings path"))?;
@@ -76,6 +108,7 @@ struct App {
     report: String,
     demo: bool,
     capture: Option<PathBuf>,
+    updater: Option<std::process::Child>,
     shot: u8,
     frames: u8,
 }
@@ -103,6 +136,25 @@ impl App {
             demo,
             capture,
             ..Default::default()
+        }
+    }
+    fn check_update(&mut self) {
+        if self.updater.is_some() || self.demo {
+            return;
+        }
+        let Some(exe) = std::env::var_os("ZVONILKA_LAUNCHER") else {
+            self.message("Откройте Zvonilka.exe для обновления");
+            return;
+        };
+        match std::process::Command::new(exe)
+            .arg("--check-update")
+            .spawn()
+        {
+            Ok(child) => {
+                self.updater = Some(child);
+                self.message("Проверяем обновления…");
+            }
+            Err(_) => self.message("Не удалось запустить обновление"),
         }
     }
     fn message(&mut self, text: impl Into<String>) {
@@ -220,6 +272,19 @@ impl App {
                 self.test = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(45));
+            }
+        }
+        if let Some(child) = &mut self.updater {
+            match child.try_wait() {
+                Ok(None) => ctx.request_repaint_after(Duration::from_millis(150)),
+                result => {
+                    self.updater = None;
+                    match result.ok().flatten().and_then(|s| s.code()) {
+                        Some(0) => self.message("Уже установлена последняя версия"),
+                        Some(10) => ctx.send_viewport_cmd(ViewportCommand::Close),
+                        _ => self.message("Не удалось обновиться. Проверьте доступ к GitHub"),
+                    }
+                }
             }
         }
         self.tick_room(ctx);
