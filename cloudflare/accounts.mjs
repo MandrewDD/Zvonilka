@@ -107,7 +107,7 @@ export async function handle(request,env,send=deliver,now=clock(),ctx) {
     const limiter=path==="/v1/sync"?env.SYNC_LIMIT:path==="/v1/code"?env.MAIL_LIMIT:env.AUTH_LIMIT;
     if(!(await limiter.limit({key})).success) return error("slow_down",429);
     if(path==="/v1/me" || path==="/v1/logout") return await session(env,request,path,now);
-    const max=path==="/v1/sync"?6144:1024;
+    const max=path==="/v1/sync"?32768:1024;
     if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json") ||
        !request.body || Number(request.headers.get("Content-Length"))>max) return error("invalid",400);
     const reader=request.body.getReader();
@@ -218,10 +218,10 @@ async function sync(env,request,x,now,ctx){
       if(action==="remove")wake.add(target);
     }else if(action==="block"){
       const r=await q(`INSERT INTO book(owner,target,blocked) SELECT ?,?,1 WHERE
-        EXISTS(SELECT 1 FROM book WHERE owner=? AND target=?) OR
+        EXISTS(SELECT 1 FROM book WHERE (owner=? AND target=?) OR (owner=? AND target=? AND contact=1)) OR
         EXISTS(SELECT 1 FROM invites WHERE recipient=? AND sender=? AND until>?) OR
         EXISTS(SELECT 1 FROM (${matches}) WHERE id=?)
-        ON CONFLICT(owner,target) DO UPDATE SET blocked=1`,me,target,me,target,me,target,now,device,now,now,now,me,target).run();
+        ON CONFLICT(owner,target) DO UPDATE SET blocked=1`,me,target,me,target,target,me,me,target,now,device,now,now,now,me,target).run();
       if(!r.meta.changes)return error("not_present",409);
       await q("DELETE FROM invites WHERE sender=? AND recipient=?",target,me).run();wake.add(me);
     }else{
@@ -256,7 +256,11 @@ async function sync(env,request,x,now,ctx){
        ORDER BY created DESC LIMIT 32`,now,me,now,me),
     q(matches,device,now,now,now,me)
   ]);
-  return json({name:profile.results[0]?.name||"",contacts:book.results,invites:inbox.results,people:people.results,joined});
+  const name=profile.results[0]?.name||"";
+  // A chat outage must not turn a successfully claimed invitation into an error.
+  let chat=null;
+  if(x.chat&&name&&env.CHAT)try{chat=await exchange(env,me,name,device,x.chat,now);}catch{}
+  return json({me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat});
 }
 
 // HTTP v1 data-only invalidation. The app fetches the actual inbox using
@@ -294,4 +298,30 @@ async function notify(env,account,now){
       await db(env,"DELETE FROM push_devices WHERE registration=?",registration).run();
     else await res.body?.cancel();
   }
+}
+
+// A one-way contact may start a conversation. Replying does not add a contact.
+// Check both block lists before forwarding and again before delivery.
+async function exchange(env,me,name,device,x,now){
+  const validKey=k=>typeof k==="string"&&/^[\w-]{43}$/.test(k);
+  if(!validKey(x.key)||!Array.isArray(x.acks)||x.acks.length>12||
+     !x.acks.every(a=>isId(a?.from)&&isId(a?.id)))return null;
+  const chat=env.CHAT.getByName(me);
+  let inbox=await chat.poll(device,x.key,x.acks,now);
+  const target=x.to;
+  if(!inbox.length&&!target)return {inbox};
+  const peers=new Set(inbox.map(p=>p.from));
+  if(isId(target)&&target!==me)peers.add(target);
+  const allowed=await db(env,`SELECT value AS id FROM json_each(?) j WHERE
+    EXISTS(SELECT 1 FROM book WHERE contact=1 AND ((owner=? AND target=j.value) OR (owner=j.value AND target=?)))
+    AND NOT EXISTS(SELECT 1 FROM book WHERE blocked=1 AND ((owner=? AND target=j.value) OR (owner=j.value AND target=?)))`,
+    JSON.stringify([...peers]),me,me,me,me).all();
+  const ok=new Set(allowed.results.map(r=>r.id));
+  inbox=inbox.filter(p=>ok.has(p.from));
+  if(!target||!isId(target))return {inbox};
+  if(!ok.has(target))return {inbox,to:target,denied:true};
+  if(!Array.isArray(x.ids)||x.ids.length>4||!x.ids.every(isId)||!Array.isArray(x.packets)||x.packets.length>4||
+    !x.packets.every(p=>isId(p?.id)&&x.ids.includes(p.id)&&validKey(p.dest)&&typeof p.body==="string"&&/^[\w-]{64,3400}$/.test(p.body)))return {inbox};
+  const result=await env.CHAT.getByName(target).deliver(me,name,x.key,x.ids,x.packets,now);
+  return {inbox,to:target,...result};
 }

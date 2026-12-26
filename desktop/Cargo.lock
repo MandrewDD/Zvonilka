@@ -6478,7 +6478,7 @@ dependencies = [
 
 [[package]]
 name = "zvonilka-desktop"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6488,6 +6488,7 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+ "winit",
  "zvonilka-core",
  "zvonilka-net",
 ]
@@ -6506,6 +6507,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "snow",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",

@@ -236,3 +236,52 @@ pub extern "system" fn Java_org_zvonilka_app_Native_account(
         .and_then(|r| serde_json::to_string(&r.run()).ok())
         .map_or(std::ptr::null_mut(), |s| string(&env, &s))
 }
+
+// Local-only cache adapter. Java stores the returned cache under Android
+// Keystore protection. Only the separate wire object goes to the Worker.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_chat(
+    mut env: JNIEnv,
+    _: JClass,
+    cache: JString,
+    command: JString,
+) -> jstring {
+    use zvonilka_net::chat::Chat;
+    let result = (|| {
+        let state: String = env.get_string(&cache).ok()?.into();
+        let cmd: String = env.get_string(&command).ok()?.into();
+        let cmd: serde_json::Value = serde_json::from_str(&cmd).ok()?;
+        let me = cmd["me"].as_str()?;
+        let mut chat: Chat = if state.is_empty() {
+            Chat::new(me)?
+        } else {
+            serde_json::from_str(&state).ok()?
+        };
+        if me != chat.me {
+            return None;
+        }
+        let dirty = match cmd["op"].as_str()? {
+            "send" => {
+                if !chat.send(
+                    cmd["peer"].as_str()?,
+                    cmd["name"].as_str()?,
+                    cmd["text"].as_str()?,
+                ) {
+                    return None;
+                }
+                true
+            }
+            "read" => chat.read(cmd["peer"].as_str()?),
+            "sync" => chat.merge(&cmd["chat"]),
+            "open" => false,
+            _ => return None,
+        };
+        let mut data = json!({"dirty":dirty||state.is_empty(),"cache":serde_json::to_string(&chat).ok()?,
+            "wire":chat.wire(),"pending":chat.pending(),"recent":chat.recent()});
+        if dirty || cmd["op"] == "open" {
+            data["lines"] = json!(chat.lines);
+        }
+        Some(data.to_string())
+    })();
+    result.map_or(std::ptr::null_mut(), |s| string(&env, &s))
+}

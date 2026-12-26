@@ -191,3 +191,52 @@ fn signed_in_sidebar_selects_contact_and_menu_without_calling() {
     assert!(t.app.account.menu.is_some());
     assert!(t.app.room.is_none());
 }
+
+#[test]
+fn room_plus_returns_to_lobby_without_starting_a_call() {
+    let mut t = UiTest::new();
+    t.app.account.fixture();
+    t.frame(vec![]);
+    t.click(65., 146.);
+    assert!(t.app.account.selection.is_some());
+    t.click(154., 185.);
+    assert!(t.app.account.selection.is_none());
+    assert!(t.app.room.is_none());
+}
+
+#[test]
+#[ignore = "render synthetic profiles with ZVONILKA_RENDER_DIR"]
+fn render_account_preview() {
+    if std::env::var_os("ZVONILKA_RENDER_DIR").is_none() {
+        return;
+    }
+    super::main().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn signed_chat_sends_with_button_and_enter() {
+    let mut t = UiTest::new();
+    t.app.account.fixture();
+    t.frame(vec![]);
+    t.click(65., 146.);
+    t.click(290., 511.);
+    t.frame(vec![Event::Text("Первое".into())]);
+    t.click(634., 514.);
+    t.click(290., 511.);
+    t.frame(vec![Event::Text("Второе".into())]);
+    t.frame(vec![Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    t.frame(vec![]);
+    let chat = t.app.account.chats.state.as_ref().unwrap();
+    assert_eq!(chat.lines.len(), 4);
+    assert_eq!(chat.lines[2].text, "Первое");
+    assert_eq!(chat.lines[3].text, "Второе");
+    assert!(chat.pending());
+    crate::chat::check_saved(chat);
+}

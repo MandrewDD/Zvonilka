@@ -197,6 +197,23 @@ pub fn icon(ui: &Ui, kind: &str, o: Pos2, size: f32, col: Color32) {
                     .collect::<Vec<_>>(),
             );
         }
+        "more" => {
+            for x in [-7., 0., 7.] {
+                ui.painter().circle_filled(pt(x, 0.), 1.8 * s, col);
+            }
+        }
+        "play" => {
+            ui.painter().add(Shape::convex_polygon(
+                vec![pt(-6., -9.), pt(9., 0.), pt(-6., 9.)],
+                col,
+                Stroke::NONE,
+            ));
+        }
+        "stop" => fill(ui, Rect::from_center_size(o, vec2(14. * s, 14. * s)), col),
+        "send" => {
+            path(&[(-9., -1.), (9., -9.), (2., 9.), (-1., 2.), (-9., -1.)]);
+            seg(-1., 2., 9., -9.);
+        }
         "plus" => {
             seg(-9., 0., 9., 0.);
             seg(0., -9., 0., 9.);
@@ -328,6 +345,7 @@ pub fn icon(ui: &Ui, kind: &str, o: Pos2, size: f32, col: Color32) {
         }
         "max" => path(&[(-8., -8.), (8., -8.), (8., 8.), (-8., 8.), (-8., -8.)]),
         "min" => seg(-8., 0., 8., 0.),
-        _ => {}
+        "" => {}
+        _ => debug_assert!(false, "Unknown icon {kind}"),
     }
 }

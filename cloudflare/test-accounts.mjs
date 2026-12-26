@@ -14,7 +14,9 @@ const config=JSON.parse(read("accounts.jsonc"));
 const inbox=new Map();
 let mailbox;
 const mf=new Miniflare(convertV4MiniflareOptions({
-  modules:true,script:read("accounts.mjs"),compatibilityDate:config.compatibility_date,
+  modules:["accounts-entry.mjs","accounts.mjs"].map(path=>({path,type:"ESModule",contents:read(path)})),
+  durableObjects:{CHAT:{className:"ChatBox",useSQLite:true}},
+  compatibilityDate:config.compatibility_date,
   d1Databases:["DB"],ratelimits:Object.fromEntries(config.ratelimits.map(({name,...limit})=>[name,limit])),
   bindings:{AUTH_SECRET:randomBytes(32).toString("hex"),MAIL_FROM:"test@example.invalid",RESEND_API_KEY:"fake-key"},
   outboundService:async request=>{

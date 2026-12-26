@@ -35,6 +35,23 @@ public final class AudioProbe extends Instrumentation {
                     if(prefs.getAll().toString().contains(sample)||!sample.equals(read.invoke(holder.get())))throw new IllegalStateException();
                     out.putString("account","Android Keystore OK");
                     prefs.edit().clear().commit();
+                    String me=sample.replace("-","");
+                    Class<?> chats=Class.forName("org.zvonilka.app.Chats");
+                    java.lang.reflect.Constructor<?> open=chats.getDeclaredConstructor(android.content.Context.class,String.class,String.class);
+                    java.lang.reflect.Method change=chats.getDeclaredMethod("change",JSONObject.class);
+                    java.lang.reflect.Method lines=chats.getDeclaredMethod("lines");
+                    java.lang.reflect.Method wire=chats.getDeclaredMethod("outgoing");
+                    open.setAccessible(true);change.setAccessible(true);lines.setAccessible(true);wire.setAccessible(true);
+                    Object first=open.newInstance(ctx,me,"session");
+                    JSONObject cmd=new JSONObject().put("op","send").put("peer","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").put("text","Тест истории").put("name","Test");
+                    change.invoke(first,cmd);
+                    android.content.SharedPreferences messages=ctx.getSharedPreferences("messages-"+me,0);
+                    if(messages.getAll().toString().contains("Тест истории")||wire.invoke(first).toString().contains("Тест истории"))
+                        throw new IllegalStateException("chat privacy");
+                    Object reopened=open.newInstance(ctx,me,"new session");
+                    if(!lines.invoke(reopened).toString().contains("Тест истории"))throw new IllegalStateException("chat persistence");
+                    messages.edit().clear().commit();
+                    out.putString("chat","Encrypted queue and reopen OK");
                     Class<?> social=Class.forName("org.zvonilka.app.Social");
                     java.lang.reflect.Method notify=social.getDeclaredMethod("notify",android.content.Context.class,org.json.JSONArray.class);
                     notify.setAccessible(true);

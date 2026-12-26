@@ -98,7 +98,7 @@ impl Request {
         let status = response.status().as_u16();
         let mut body = Vec::new();
         while let Some(bytes) = response.chunk().await.ok()? {
-            if body.len() + bytes.len() > 131072 {
+            if body.len() + bytes.len() > 262144 {
                 return None;
             }
             body.extend_from_slice(&bytes);
@@ -232,6 +232,37 @@ mod tests {
         let state = sync(&second, json!({"action":"accept","id":state.invites[0].id}));
         assert!(state.joined.as_deref() == Some(a.link.as_str()));
         stop.cancel();
+        let mut alice = crate::chat::Chat::new(&account_id).unwrap();
+        let mut bob = crate::chat::Chat::new(&other).unwrap();
+        let exchange = |chat: &mut crate::chat::Chat, t: &str| {
+            let packet = chat.wire();
+            assert!(!packet.to_string().contains("Привет"));
+            let state = sync(t, json!({"chat":packet}));
+            assert_eq!(state.me, chat.me);
+            assert!(state.chat.is_object());
+            chat.merge(&state.chat);
+        };
+        assert!(alice.send(&other, "Alex", "Привет!"));
+        exchange(&mut alice, &token);
+        assert!(alice.pending());
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        exchange(&mut alice, &token);
+        exchange(&mut bob, &second);
+        assert_eq!(bob.lines.len(), 1);
+        assert_eq!(bob.lines[0].text, "Привет!");
+        assert!(bob.lines[0].unread);
+        assert!(bob.send(&account_id, "Alex", "Ответ"));
+        exchange(&mut bob, &second);
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        assert_eq!(alice.lines.len(), 2);
+        assert!(!alice.lines[0].pending && !alice.lines[0].failed);
+        assert_eq!(alice.lines[1].text, "Ответ");
+        sync(&second, json!({"action":"block","target":account_id}));
+        assert!(alice.send(&other, "Alex", "Недоступно"));
+        exchange(&mut alice, &token);
+        assert!(alice.lines[2].failed);
         assert!(matches!(
             Request::Logout {
                 token: token.clone()
@@ -279,6 +310,10 @@ pub struct Invitation {
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub me: String,
+    #[serde(default)]
+    pub chat: serde_json::Value,
     #[serde(default)]
     pub name: String,
     pub contacts: Vec<Person>,

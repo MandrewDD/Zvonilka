@@ -12,6 +12,7 @@ final class Native {
     static native void share(boolean enabled);
     static native String journal();
     static native boolean accounts();
+    static native String chat(String cache,String command);
     static native String account(String request);
     static native void mute(boolean muted);
     static native void capture(byte[] pcm);

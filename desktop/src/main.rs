@@ -2,6 +2,7 @@
 mod account;
 mod audio;
 mod avatars;
+mod chat;
 mod paint;
 mod room;
 mod settings;
@@ -135,13 +136,25 @@ impl App {
         } else {
             None
         };
-        Self {
+        let app = Self {
             prefs,
             room,
             demo,
             capture,
             ..Default::default()
-        }
+        };
+        #[cfg(test)]
+        let app = if app.capture.is_some() {
+            let mut app = app;
+            app.account.fixture();
+            app.account.selection = Some("a".repeat(32));
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::InnerSize(vec2(685., 590.)));
+            app
+        } else {
+            app
+        };
+        app
     }
     fn check_update(&mut self) {
         if self.updater.is_some() || self.demo {
@@ -237,7 +250,10 @@ impl App {
             self.shot += 1;
             self.frames = 0;
             match self.shot {
-                1 => self.room = Some(Room::example()),
+                1 => {
+                    self.account.selection = None;
+                    self.room = Some(Room::example());
+                }
                 2 => self.settings = true,
                 3 => self.settings = false,
                 _ => {
@@ -320,6 +336,8 @@ impl App {
                     self.options(ui, body)
                 } else if self.account.open {
                     self.account.ui(ui, body)
+                } else if self.account.signed() && self.account.selection.is_some() {
+                    self.conversation(ui, body)
                 } else if self.room.is_some() {
                     self.call_ui(ui, body)
                 } else if self.account.signed() {
@@ -367,6 +385,11 @@ fn main() -> eframe::Result {
         eframe::NativeOptions {
             viewport,
             centered: true,
+            #[cfg(all(test, windows))]
+            event_loop_builder: Some(Box::new(|builder| {
+                use winit::platform::windows::EventLoopBuilderExtWindows;
+                builder.with_any_thread(true);
+            })),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),

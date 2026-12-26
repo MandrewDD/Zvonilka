@@ -4,6 +4,7 @@ mod group;
 mod quic;
 pub use group::{Participant, SessionJournal};
 pub mod account;
+pub mod chat;
 mod https;
 mod ice;
 mod journal;

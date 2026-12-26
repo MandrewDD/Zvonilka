@@ -123,18 +123,14 @@ impl App {
                                 }
                             }
                         }
-                        center(
-                            ui,
-                            test,
-                            if running {
-                                "■  Стоп"
-                            } else {
-                                "▶  Проверить"
-                            },
-                            12.,
-                            true,
-                            INK,
-                        );
+                        let (symbol, caption) = if running {
+                            ("stop", "Стоп")
+                        } else {
+                            ("play", "Проверить")
+                        };
+                        let offset = if running { 23. } else { 35. };
+                        icon(ui, symbol, test.center() - vec2(offset, 0.), 12., INK);
+                        center(ui, test.translate(vec2(8., 0.)), caption, 12., true, INK);
                         if idx == 0 && running {
                             let level = self.test.as_ref().map_or(0., audio::Test::peak);
                             fill(
@@ -284,7 +280,12 @@ impl App {
                         if let Some(net) = self.room.as_ref().and_then(|r| r.net.as_ref()) {
                             let s = net.status();
                             self.report = net.report();
-                            self.message(format!("{} · ↑ {} ↓ {}", s.label(), s.sent, s.received));
+                            self.message(format!(
+                                "{} · отправлено {} · принято {}",
+                                s.label(),
+                                s.sent,
+                                s.received
+                            ));
                         } else if self.prefs.internet {
                             self.message("Для проверки войдите в комнату");
                         } else {

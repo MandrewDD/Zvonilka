@@ -14,7 +14,7 @@ fn path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 #[cfg(windows)]
-fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+pub(super) fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let input = CRYPT_INTEGER_BLOB {
@@ -54,7 +54,7 @@ fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
     }
 }
 #[cfg(not(windows))]
-fn protect(_: &[u8], _: bool) -> io::Result<Vec<u8>> {
+pub(super) fn protect(_: &[u8], _: bool) -> io::Result<Vec<u8>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 fn store(token: &str) -> io::Result<()> {
@@ -80,7 +80,8 @@ pub struct Panel {
     pub remove: Option<zvonilka_net::account::Person>,
     pub menu: Option<zvonilka_net::account::Person>,
     started: bool,
-    next: Option<Instant>,
+    pub next: Option<Instant>,
+    pub chats: crate::chat::Chats,
     pub queued: Option<serde_json::Value>,
     last_room: String,
     last_slot: Vec<u32>,
@@ -137,6 +138,12 @@ impl Panel {
             Reply::Synced { mut data } => {
                 self.note.clear();
                 self.joined = data.joined.take();
+                match self.chats.sync(&data.me, &data.chat) {
+                    Ok(true) => self.next = None,
+                    Ok(false) => {}
+                    Err(_) => self.chats.error = Some("Не удалось открыть историю чата".into()),
+                }
+                data.chat = serde_json::Value::Null;
                 self.stale = Some(Instant::now() + Duration::from_secs(27));
                 self.data = data;
                 if let Some(invite) = self.data.invites.first() {
@@ -179,6 +186,7 @@ impl Panel {
             Reply::SignedOut => {
                 self.token = None;
                 self.data = Default::default();
+                self.chats = Default::default();
                 self.queued = None;
                 self.menu = None;
                 self.remove = None;
@@ -357,6 +365,23 @@ impl Panel {
         self.send(json!({"action":if accept{"accept"}else{"decline"},"id":id}));
     }
 }
+fn side_button(ui: &mut Ui, kind: &str, hint: &str) -> Response {
+    let (bounds, response) = ui.allocate_exact_size(vec2(37., 30.), Sense::click());
+    if response.hovered() {
+        fill(ui, bounds, HOVER);
+    }
+    icon(
+        ui,
+        kind,
+        bounds.center(),
+        16.,
+        if response.hovered() { INK } else { LIGHT },
+    );
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint)
+}
+
 impl App {
     pub fn social_tick(&mut self, ctx: &Context) {
         if self.demo || !zvonilka_net::account::enabled() {
@@ -443,12 +468,17 @@ impl App {
         }
         data["pairs"] = json!(net.map(|n| n.encounters()).unwrap_or_default());
         data["room"] = json!(room);
+        if let Some(chat) = &a.chats.state {
+            data["chat"] = chat.wire();
+        }
         a.last_slot = slots;
         a.last_room = room;
-        a.next = Some(Instant::now() + Duration::from_secs(6));
+        let chat_active =
+            a.selection.is_some() || a.chats.state.as_ref().is_some_and(|c| c.recent());
+        a.next = Some(Instant::now() + Duration::from_secs(if chat_active { 2 } else { 6 }));
         a.request(Request::Sync { token, data });
     }
-    fn call_contact(&mut self, id: String) {
+    pub fn call_contact(&mut self, id: String) {
         if self.room.is_none() {
             self.online(None);
         }
@@ -483,37 +513,55 @@ impl App {
                         ui,
                         profile
                             .with_min_x(profile.left() + 37.)
-                            .with_max_x(profile.right() - 13.),
+                            .with_max_x(profile.right() - 27.),
                         &zvonilka_net::display_name(&self.prefs.name),
                         16.,
                         true,
                         INK,
                     );
-                    text(
+                    icon(
                         ui,
-                        profile.right_center() - vec2(12., 0.),
-                        "⌄",
+                        "down",
+                        profile.right_center() - vec2(14., 0.),
                         14.,
-                        false,
-                        DIM,
+                        LIGHT,
                     );
+                    let response = response
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Профиль");
                     if response.clicked() {
                         a.show();
                     }
                     if let Some(room) = &self.room {
                         ui.add_space(12.);
                         ui.label(RichText::new("Текущая комната").color(DIM));
-                        ui.add(Label::new(format!("{} Room", room.owner)).truncate());
+                        if ui
+                            .add(
+                                Button::new(format!("{} Room", room.owner))
+                                    .frame(false)
+                                    .truncate(),
+                            )
+                            .clicked()
+                        {
+                            a.selection = None;
+                        }
                     }
                     ui.add_space(15.);
                     ui.label(RichText::new("Контакты").color(DIM));
-                    for p in a
+                    let mut book: Vec<_> = a
                         .data
                         .contacts
-                        .clone()
-                        .into_iter()
+                        .iter()
                         .filter(|p| p.contact != 0)
-                    {
+                        .cloned()
+                        .collect();
+                    let n = book.len();
+                    book.extend(a.chats.others(&a.data.contacts));
+                    for (i, p) in book.into_iter().enumerate() {
+                        if i == n {
+                            ui.add_space(10.);
+                            ui.label(RichText::new("Сообщения").color(DIM));
+                        }
                         ui.push_id(&p.id, |ui| {
                             ui.horizontal(|ui| {
                                 let selected = a.selection.as_ref() == Some(&p.id);
@@ -533,13 +581,24 @@ impl App {
                                     false,
                                     INK,
                                 );
-                                if name.clicked() {
+                                if a.chats.unread(&p.id) {
+                                    ui.painter().circle_filled(
+                                        row.right_center() - vec2(4., 0.),
+                                        3.,
+                                        INK,
+                                    );
+                                }
+                                if name
+                                    .clone()
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     a.selection = Some(p.id.clone());
                                 }
+                                let more = side_button(ui, "more", "Меню контакта");
                                 if name.secondary_clicked()
-                                    || ui
-                                        .add_sized([28., 29.], Button::new("•••").frame(false))
-                                        .clicked()
+                                    || more.clicked()
+                                    || more.secondary_clicked()
                                 {
                                     a.menu = Some(p.clone());
                                 }
@@ -548,8 +607,12 @@ impl App {
                     }
                     ui.add_space(12.);
                     ui.horizontal(|ui| {
-                        ui.add_sized([123., 28.], Label::new(RichText::new("Комнаты").color(DIM)));
-                        if ui.button("＋").clicked() {
+                        let (heading, _) = ui.allocate_exact_size(vec2(126., 30.), Sense::hover());
+                        text(ui, heading.left_center(), "Комнаты", 14., false, DIM);
+                        if self.room.is_none()
+                            && side_button(ui, "plus", "Создать комнату или войти по ссылке")
+                                .clicked()
+                        {
                             a.selection = None;
                         }
                     });
@@ -639,36 +702,7 @@ impl App {
         let x = r.left();
         let w = r.width();
         let y = r.center().y - 60.;
-        if let Some(p) = self
-            .account
-            .data
-            .contacts
-            .iter()
-            .find(|p| Some(&p.id) == self.account.selection.as_ref() && p.contact == 1)
-            .cloned()
         {
-            limited(
-                ui,
-                rect(x, r.top() + 16., w - 192., 32.),
-                &p.name,
-                18.,
-                true,
-                INK,
-            );
-            if label_button(
-                ui,
-                rect(r.right() - 186., r.top() + 7., 186., 43.),
-                "Создать комнату",
-                "plus",
-                PANEL,
-                14.,
-            )
-            .clicked()
-            {
-                self.call_contact(p.id);
-            }
-            center(ui, r, "Чат", 15., false, DIM);
-        } else {
             if label_button(
                 ui,
                 rect(x, y, w, 48.),
@@ -732,13 +766,19 @@ impl App {
             let response = Modal::new(Id::new("contact")).show(ctx, |ui| {
                 ui.strong(&p.name);
                 if added {
-                    if ui
-                        .button(if self.room.is_none() {
-                            "Создать комнату"
-                        } else {
-                            "Пригласить в комнату"
-                        })
-                        .clicked()
+                    if (self.room.is_none()
+                        || self
+                            .room
+                            .as_ref()
+                            .and_then(|r| r.net.as_ref())
+                            .is_some_and(|n| n.host))
+                        && ui
+                            .button(if self.room.is_none() {
+                                "Создать комнату"
+                            } else {
+                                "Пригласить в комнату"
+                            })
+                            .clicked()
                     {
                         invite = true;
                         a.menu = None;
@@ -755,7 +795,7 @@ impl App {
                     .button(if blocked {
                         "Разблокировать"
                     } else {
-                        "Заблокировать приглашения"
+                        "Заблокировать контакт"
                     })
                     .clicked()
                 {
@@ -822,6 +862,17 @@ impl App {
 impl Panel {
     pub fn fixture(&mut self) {
         self.token = Some("test".into());
+        let mut history = zvonilka_net::chat::Chat::new(&"c".repeat(32)).unwrap();
+        history.send(&"a".repeat(32), "Alex", "Собираемся сегодня вечером?");
+        history.lines[0].mine = false;
+        history.lines[0].pending = false;
+        history.send(
+            &"a".repeat(32),
+            "Alex",
+            "Да, давайте в восемь. Сейчас создам комнату.",
+        );
+        history.lines[1].pending = false;
+        self.chats.state = Some(history);
         self.data.contacts.push(Person {
             id: "a".repeat(32),
             name: "Alex".into(),

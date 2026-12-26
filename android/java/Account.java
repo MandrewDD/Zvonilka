@@ -121,18 +121,21 @@ final class Account {
             default:return reply.getString("message");
         }
     }
-    private static SecretKey key()throws Exception{
+    private static SecretKey key(String alias)throws Exception{
         KeyStore keys=KeyStore.getInstance("AndroidKeyStore");
         keys.load(null);
-        if(keys.containsAlias(ALIAS))return (SecretKey)keys.getKey(ALIAS,null);
+        if(keys.containsAlias(alias))return (SecretKey)keys.getKey(alias,null);
         KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
-        g.init(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+        g.init(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
         return g.generateKey();
     }
     private void save(String value)throws Exception{
+        encrypt(storage,ALIAS,value);
+    }
+    static void encrypt(SharedPreferences storage,String alias,String value)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE,key());
+        cipher.init(Cipher.ENCRYPT_MODE,key(alias));
         byte[] ciphertext=cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
         if(!storage.edit().putString("iv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP))
             .putString("data",Base64.encodeToString(ciphertext,Base64.NO_WRAP)).commit()) throw new java.io.IOException();
@@ -142,11 +145,14 @@ final class Account {
     }
     static String read(Context c)throws Exception{
         SharedPreferences storage=c.getSharedPreferences("account",Context.MODE_PRIVATE);
+        return decrypt(storage,ALIAS);
+    }
+    static String decrypt(SharedPreferences storage,String alias)throws Exception{
         String encoded=storage.getString("data",null);
         if(encoded==null)return null;
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         byte[] iv=Base64.decode(storage.getString("iv",""),Base64.NO_WRAP);
-        cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,iv));
+        cipher.init(Cipher.DECRYPT_MODE,key(alias),new GCMParameterSpec(128,iv));
         return new String(cipher.doFinal(Base64.decode(encoded,Base64.NO_WRAP)),StandardCharsets.UTF_8);
     }
 }

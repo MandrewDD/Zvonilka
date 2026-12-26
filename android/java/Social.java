@@ -13,6 +13,8 @@ final class Social {
     private static final int NOTICE=868;
     private static long next;
     private static boolean polling;
+    static volatile Chats chats;
+    static volatile String chatFailure;
     private static volatile String push;
     private static volatile long expires;
     private static volatile JSONObject snapshot=new JSONObject();
@@ -25,7 +27,7 @@ final class Social {
         return snapshot;
     }
     static void reset(Context ctx){
-        snapshot=new JSONObject();next=0;
+        snapshot=new JSONObject();next=0;chats=null;chatFailure=null;
         ctx.getSystemService(NotificationManager.class).cancel(NOTICE);
     }
     static void subscribe(Context ctx){
@@ -42,8 +44,24 @@ final class Social {
         long now=SystemClock.elapsedRealtime();
         if(polling||now<next||!signed(ctx))return;
         polling=true;
-        next=now+6000;
+        Chats chat=chats;next=now+(chat!=null&&chat.active()?2000:6000);
         submit(ctx,null,null);
+    }
+    static void change(MainActivity activity,JSONObject cmd,java.util.function.Consumer<Boolean> done){
+        Chats expected=chats;
+        queue.execute(()->{
+            boolean ok=false;
+            try{
+                if(expected!=null&&expected==chats&&expected.matches(Account.read(activity))){
+                    expected.change(cmd);ok=true;
+                }
+            }catch(Exception ignored){}
+            final boolean success=ok;
+            activity.runOnUiThread(()->{
+                if(!activity.isDestroyed())done.accept(success);
+                if(success&&"send".equals(cmd.optString("op")))tick(activity,true);
+            });
+        });
     }
     static void wake(Context ctx){
         if(!signed(ctx))return;
@@ -73,6 +91,8 @@ final class Social {
                     if(link==null||!CallService.host||!link.equals(data.optString("link")))throw new IllegalStateException();
                 }
             }
+            Chats current=chats;
+            if(!wake&&current!=null&&current.matches(token))data.put("chat",current.outgoing());
             String registration=push;
             if(registration!=null)data.put("push",registration);
             JSONObject request=new JSONObject().put("op","sync").put("token",token).put("data",data);
@@ -90,6 +110,17 @@ final class Social {
             JSONObject view=result.getJSONObject("data");
             String joined=view.isNull("joined")?"":view.getString("joined");
             view.remove("joined");
+            if(!wake)try{
+                if(current==null||!current.matches(token)){
+                    current=new Chats(c,view.getString("me"),token);
+                    if(!token.equals(Account.read(c)))return;
+                    chats=current;
+                    new Handler(Looper.getMainLooper()).post(()->next=0);
+                }
+                current.merge(view.optJSONObject("chat"));
+                chatFailure=view.isNull("chat")&&data.has("chat")?"Чат временно недоступен":null;
+            }catch(Exception unavailable){chatFailure="Не удалось открыть историю чата";}
+            view.remove("chat");
             expires=SystemClock.elapsedRealtime()+27000;
             snapshot=view;
             if(owner!=null)owner.socialResult(joined.isEmpty()?"Готово":"",joined);

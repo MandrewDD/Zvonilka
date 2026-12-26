@@ -24,6 +24,8 @@ webrtc-util = {version="0.17.5",default-features=false,features=["conn"]}
 opus = '0.4'
 getrandom = '0.4'
 
+snow = "0.10.3"
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -1,6 +1,8 @@
 {
   "name": "zvonilka-accounts",
-  "main": "accounts.mjs",
+  "main": "accounts-entry.mjs",
+  "durable_objects":{"bindings":[{"name":"CHAT","class_name":"ChatBox"}]},
+  "migrations":[{"tag":"chat-v1","new_sqlite_classes":["ChatBox"]}],
   "compatibility_date": "2026-03-01",
   "workers_dev": true,
   "vars":{"MAIL_FROM":"Звонилка <login@mail.zvonilka.materialreflibrary.com>"},

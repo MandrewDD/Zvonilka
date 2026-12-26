@@ -45,6 +45,42 @@ public final class MainActivity extends Activity {
         t.setFocusable(true); t.setOnClickListener(click);
         return t;
     }
+    private void actionIcon(TextView v,int icon){
+        CharSequence title=v.getText();
+        android.text.SpannableString label=new android.text.SpannableString("   "+title);
+        label.setSpan(new android.text.style.ImageSpan(this,icon,android.text.style.DynamicDrawableSpan.ALIGN_CENTER),
+            0,1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        v.setText(label);
+        v.setContentDescription(title);
+    }
+    private void leading(TextView v,int icon){
+        v.setCompoundDrawablesWithIntrinsicBounds(icon,0,0,0);
+        v.setCompoundDrawablePadding(dp(7));
+    }
+    private void trailing(TextView v,int icon){
+        v.setCompoundDrawablesWithIntrinsicBounds(0,0,icon,0);
+        v.setCompoundDrawablePadding(dp(7));
+    }
+    private void iconButton(LinearLayout row,int icon,String hint,View.OnClickListener click){
+        ImageButton b=new ImageButton(this);
+        b.setImageResource(icon);b.setBackgroundColor(Color.TRANSPARENT);b.setContentDescription(hint);
+        b.setOnClickListener(click);row.addView(b,new LinearLayout.LayoutParams(dp(48),dp(48)));
+    }
+    private static final class Level extends android.graphics.drawable.Drawable {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Level(int w,int h){setBounds(0,0,w,h);}
+        @Override protected boolean onLevelChange(int value){invalidateSelf();return true;}
+        @Override public void draw(Canvas c){
+            Rect r=getBounds();float step=r.width()/8f;
+            for(int i=0;i<8;i++){
+                paint.setColor(getLevel()<=i*1250?0xff303035:getLevel()>9700?0xffff9292:FG);
+                c.drawRect(r.left+i*step,r.bottom-r.height()*(i+3)/10f,r.left+i*step+step*0.62f,r.bottom,paint);
+            }
+        }
+        public void setAlpha(int a){paint.setAlpha(a);}
+        public void setColorFilter(ColorFilter f){paint.setColorFilter(f);}
+        public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
     private void space(){content.addView(new View(this),new LinearLayout.LayoutParams(-1,0,1));}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -83,7 +119,7 @@ public final class MainActivity extends Activity {
         content.addView(row,new LinearLayout.LayoutParams(-1,dp(48)));
         row.addView(h,new LinearLayout.LayoutParams(0,-1,1f));
         TextView gear=new TextView(this);
-        gear.setText("⚙  Настройки");
+        gear.setText("Настройки");leading(gear,R.drawable.ic_settings);
         gear.setTextColor(FG);gear.setTextSize(15);gear.setGravity(Gravity.CENTER);
         gear.setPadding(dp(10),0,dp(4),0);
         gear.setOnClickListener(v->settings());
@@ -95,6 +131,12 @@ public final class MainActivity extends Activity {
         space();
         signed=Social.signed(this);
         TextView login=label(Native.accounts()?"Временный ник     или     Войти в аккаунт":"Имя пользователя",15,FG,30);
+        if(Native.accounts()){
+            android.text.SpannableString loginText=new android.text.SpannableString(login.getText());
+            int or=loginText.toString().indexOf("или");
+            loginText.setSpan(new android.text.style.ForegroundColorSpan(DIM),or,or+3,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            login.setText(loginText);
+        }
         if(signed)login.setVisibility(View.GONE);
         if(Native.accounts())login.setOnClickListener(v->{
             prefs.edit().putString("name",name.getText().toString().trim()).apply();
@@ -110,8 +152,8 @@ public final class MainActivity extends Activity {
         content.addView(name,lp);
         if(signed)name.setVisibility(View.GONE);
         socialSection();
-        action("＋   Создать комнату",LIGHT,24,v->begin(""));
-        action("↪   Войти в комнату",PANEL,10,v->join());
+        actionIcon(action("Создать комнату",LIGHT,24,v->begin("")),R.drawable.ic_plus);
+        actionIcon(action("Войти в комнату",PANEL,10,v->join()),R.drawable.ic_enter);
 
         space();
         modeLabel=label("",14,FG,24);
@@ -141,7 +183,8 @@ public final class MainActivity extends Activity {
     }
     private void updateMode(){
         int mode=prefs.getInt("mode",0);
-        modeLabel.setText("Соединение   ·   "+MODES[mode]+"   ›");
+        modeLabel.setText("Соединение   ·   "+MODES[mode]);
+        trailing(modeLabel,R.drawable.ic_next);
         modeHint.setText(mode==0?"Приоритет у прямой связи":mode==1?"Резервный канал — WebSocket":"Без передачи голоса через серверы");
     }
     private CheckBox filter(String key,String label){
@@ -227,7 +270,7 @@ public final class MainActivity extends Activity {
     }
     void updateStatus(String text){
         if(updateButton==null)return;
-        updateButton.setText(text==null?"↻  Обновить":text);
+        updateButton.setText(text==null?"Обновить":text);leading(updateButton,text==null?R.drawable.ic_update:0);
         updateButton.setEnabled(text==null);
     }
     void finishUpdate(String message,boolean ready){
@@ -348,8 +391,11 @@ public final class MainActivity extends Activity {
             TextView name=(TextView)row.getChildAt(0);
             if(signed)name.setOnClickListener(v->participant(id));
             double level=p.getDouble("level");
-            name.setText(p.getString("name")+(p.getBoolean("muted")?"   ·   микрофон выкл.":"  "+"▏▎▍▌▋▊▉█".substring(0,(int)(level*8))));
-            name.setTextColor(level>0.97?0xffff9a9a:FG);
+            boolean muted=p.getBoolean("muted");
+            name.setText(p.getString("name")+(muted?"   ·   микрофон выкл.":""));
+            Level bars=(Level)name.getTag();
+            if(bars==null){bars=new Level(dp(34),dp(18));name.setTag(bars);name.setCompoundDrawables(null,null,bars,null);}
+            bars.setLevel(muted?0:(int)(10000*level));
             ((TextView)row.getChildAt(1)).setText(p.getString("route")+"   ·   "+p.getInt("volume")+"%");
         }
         while(people.getChildCount()>list.length())people.removeViewAt(list.length());
@@ -359,7 +405,7 @@ public final class MainActivity extends Activity {
         title=action("Комната",Color.TRANSPARENT,26,v->{
             if(CallService.link!=null)copy(CallService.link,"Ссылка скопирована");
         });
-        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setGravity(Gravity.CENTER_VERTICAL);trailing(title,R.drawable.ic_link);
         title.setTextSize(21);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
         status=label("Подключение…",14,DIM,0);
         me=label("",17,FG,18);
@@ -389,7 +435,9 @@ public final class MainActivity extends Activity {
         if(signed!=Social.signed(this))accountChanged();
         if(signed){
             Social.tick(this,false);
-            if(lastView!=Social.current())renderSocial();
+            Chats store=Social.chats;
+            if(lastView!=Social.current()||store!=null&&renderedLines!=store.lines())renderSocial();
+            if(dialog!=null&&dialog.isShowing())dialog.refresh();
         }
         CallService c=CallService.active;
         if(room && c!=null)try{
@@ -401,9 +449,9 @@ public final class MainActivity extends Activity {
             String other=state.getString("owner");
             boolean ready=state.getBoolean("ready");
             String owner=CallService.host?CallService.name:other;
-            title.setText((owner.isEmpty()?"…":owner)+" Room     ↗  Ссылка");
-            status.setText(ready?"▮▮▮   На связи":state.getString("route"));
-            status.setTextColor(ready?0xffbddc85:DIM);
+            title.setText((owner.isEmpty()?"…":owner)+" Room     Ссылка");
+            status.setText(ready?"На связи":state.getString("route"));
+            if(!Boolean.valueOf(ready).equals(status.getTag())){leading(status,ready?R.drawable.ic_signal:0);status.setTag(ready);}
             me.setText(CallService.name+"   ·   вы");
             participants(state.getJSONArray("peers"));
             microphone.setEnabled(ready||!c.muted);
@@ -418,9 +466,22 @@ public final class MainActivity extends Activity {
 
     private LinearLayout social;
     private JSONObject lastView;
-    private boolean signed,expanded;
+    private boolean signed,expanded=true;
+    private ChatDialog dialog;
+    private org.json.JSONArray renderedLines;
+    private void chat(String id,String label,boolean contact){
+        Chats store=Social.chats;
+        if(store==null){toast("История пока недоступна");return;}
+        dialog=new ChatDialog(this,store,id,label,contact&&!room?()->invite(id):null);
+        dialog.show();
+    }
+    @Override protected void onDestroy(){
+        if(dialog!=null)dialog.dismiss();
+        super.onDestroy();
+    }
     private String inviteTarget;
     void accountChanged(){
+        if(dialog!=null)dialog.dismiss();
         Social.reset(this);
         Social.subscribe(this);
         Social.tick(this,true);
@@ -464,35 +525,50 @@ public final class MainActivity extends Activity {
             name.setText(nick);
             prefs.edit().putString("name",nick).apply();
         }
-        if(!room)item(line(),(nick.isEmpty()?"Аккаунт":nick)+"   ⌄",1,v->profile());
-        if(lastView==null){item(line(),"Нет связи с контактами",1,v->Social.tick(this,true));return;}
-        org.json.JSONArray inbox=lastView.optJSONArray("invites");
+        if(!room)trailing(item(line(),nick.isEmpty()?"Аккаунт":nick,1,v->profile()),R.drawable.ic_down);
+        Chats store=Social.chats;
+        renderedLines=store==null?null:store.lines();
+        if(lastView==null)item(line(),"Нет связи с контактами",1,v->Social.tick(this,true));
+        org.json.JSONArray inbox=lastView==null?null:lastView.optJSONArray("invites");
+        if(inbox!=null&&inbox.length()>0)item(line(),"Приглашения",1,null).setTextColor(DIM);
         if(inbox!=null)for(int i=0;i<inbox.length();i++){
             JSONObject inv=inbox.optJSONObject(i);
-            LinearLayout row=line();row.setBackgroundColor(0xff20492d);
+            LinearLayout row=line();
+            row.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xff29683b,0xff193320}));
             item(row,"  "+inv.optString("name"),1,v->menu(inv.optString("sender"),inv.optString("name"),0));
-            item(row,"×",0,v->command("decline",inv.optString("id"),0)).setContentDescription("Отклонить");
-            item(row,"↪",0,v->{
+            iconButton(row,R.drawable.ic_close,"Отклонить",v->command("decline",inv.optString("id"),0));
+            iconButton(row,R.drawable.ic_enter,"Войти",v->{
                 if(room)toast("Сначала выйдите из текущей комнаты");
                 else command("accept",inv.optString("id"),0);
-            }).setContentDescription("Войти");
+            });
         }
-        org.json.JSONArray book=lastView.optJSONArray("contacts");
-        if(book==null)return;
-        item(line(),"Контакты   "+(expanded?"⌃":"⌄"),1,v->{expanded=!expanded;renderSocial();}).setTextColor(DIM);
+        org.json.JSONArray book=lastView==null?null:lastView.optJSONArray("contacts");
+        if(book==null)book=new org.json.JSONArray();
+        TextView heading=item(line(),"Контакты",1,v->{expanded=!expanded;renderSocial();});
+        heading.setTextColor(DIM);trailing(heading,expanded?R.drawable.ic_up:R.drawable.ic_down);
         if(!expanded)return;
+        java.util.HashSet<String> seen=new java.util.HashSet<>();
         for(int i=0;i<book.length();i++){
             JSONObject p=book.optJSONObject(i);
             String id=p.optString("id"),label=p.optString("name");
+            seen.add(id);
             LinearLayout row=line();
-            item(row,label+(p.optInt("blocked")==1?"   ·   блок":""),1,v->{
-                if(p.optInt("contact")==0||room)menu(id,label,0);
-                else new AlertDialog.Builder(this).setTitle(label).setMessage("Чат")
-                    .setPositiveButton("Создать комнату",(d,k)->invite(id)).setNegativeButton("Назад",null).show();
+            item(row,label+(p.optInt("blocked")==1?"   ·   блок":store!=null&&store.unread(id)?"   ·   новое":""),1,v->{
+                if(p.optInt("blocked")==1)menu(id,label,0);else chat(id,label,true);
             });
-            item(row,"•••",0,v->menu(id,label,0)).setContentDescription("Меню контакта");
+            iconButton(row,R.drawable.ic_more,"Меню контакта",v->menu(id,label,0));
         }
-        if(book.length()==0)item(line(),"Добавление доступно в звонке",1,v->{}).setTextColor(DIM);
+        if(book.length()==0&&lastView!=null)item(line(),"Добавление доступно в звонке",1,null).setTextColor(DIM);
+        boolean others=false;
+        if(renderedLines!=null)for(int i=renderedLines.length()-1;i>=0;i--){
+            JSONObject msg=renderedLines.optJSONObject(i);
+            String id=msg.optString("peer"),label=msg.optString("name");
+            if(msg.optBoolean("mine")||!seen.add(id))continue;
+            if(!others){item(line(),"Сообщения",1,null).setTextColor(DIM);others=true;}
+            LinearLayout row=line();
+            item(row,label+(store.unread(id)?"   ·   новое":""),1,v->chat(id,label,false));
+            iconButton(row,R.drawable.ic_more,"Меню",v->menu(id,label,0));
+        }
     }
     private void profile(){
         new AlertDialog.Builder(this).setItems(new String[]{"Изменить ник","Аккаунт"},(d,i)->{
@@ -530,7 +606,7 @@ public final class MainActivity extends Activity {
             if(!room||CallService.host)choices.add(room?"Пригласить в комнату":"Создать комнату");
             choices.add("Удалить контакт");
         }else if(slot>0)choices.add("Добавить контакт");
-        choices.add(blocked?"Разблокировать":"Заблокировать приглашения");
+        choices.add(blocked?"Разблокировать":"Заблокировать контакт");
         new AlertDialog.Builder(this).setTitle(label).setItems(choices.toArray(new String[0]),(d,i)->{
             switch(choices.get(i)){
                 case "Добавить контакт":command("add",id,slot);break;
@@ -538,7 +614,7 @@ public final class MainActivity extends Activity {
                     new AlertDialog.Builder(this).setMessage("Удалить «"+label+"» из контактов?")
                         .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,k)->command("remove",id,0)).show();break;
                 case "Разблокировать":command("unblock",id,0);break;
-                case "Заблокировать приглашения":command("block",id,0);break;
+                case "Заблокировать контакт":command("block",id,0);break;
                 default:invite(id);
             }
         }).show();

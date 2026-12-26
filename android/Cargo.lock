@@ -4492,7 +4492,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zvonilka-android"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "jni 0.21.1",
  "serde_json",
@@ -4529,6 +4529,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "snow",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
