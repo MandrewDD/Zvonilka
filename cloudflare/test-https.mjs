@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import {randomBytes} from "node:crypto";
+const endpoint=process.argv[2]||"http://127.0.0.1:8791/v1/signal";
+const token=n=>randomBytes(n).toString("base64url");
+const key=token(32),id=token(16);
+async function post(body,status=200,room=key){
+  const r=await fetch(endpoint,{method:"POST",headers:{"X-Zv-Room":room},body:JSON.stringify(body)});
+  assert.equal(r.status,status,body.op);
+  return r.json();
+}
+const poll={op:"poll"};
+assert.deepEqual(await post(poll),{});
+await post({op:"offer",id,data:"invalid"},400);
+const offer={op:"offer",id,data:token(80)};
+await post(offer);
+assert.deepEqual(await post(poll),{id,data:offer.data});
+assert.deepEqual(await post(poll,200,token(32)),{});
+const answer={op:"answer",id,data:token(48)};
+await post(answer);
+await post(answer);
+await post({...answer,data:token(48)},409);
+assert.deepEqual(await post({op:"read",id}),{data:answer.data});
+assert.deepEqual(await post(poll),{});
+const frame=kind=>Buffer.concat([Buffer.from([23,kind]),randomBytes(64)]).toString("base64url");
+const first={op:"sync",id,host:true,seq:0,ack:0,frames:[frame(3),frame(3)]};
+await post({...first,id:token(16)},410);
+await post({...first,frames:[frame(4)]},400);
+await post({...first,seq:2},409);
+await post(first);
+await post(first);
+let next={...first,host:false,frames:[frame(3)]};
+assert.deepEqual((await post(next)).frames,first.frames);
+assert.deepEqual((await post(next)).frames,first.frames);
+assert.deepEqual((await post({...next,ack:2})).frames,[]);
+assert.deepEqual((await post({...first,frames:[],seq:2})).frames,next.frames);
+console.log("Room isolation, retry, order, ACK, framing and media rejection OK");

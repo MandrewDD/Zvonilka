@@ -133,12 +133,15 @@ impl Drop for Direct {
 impl Context {
     pub async fn run(&mut self) {
         let mut failures = 0u32;
+        let mut prefer_http = false;
         while !self.stop.is_cancelled() {
             let (socket, remote, ch) = tokio::select! {
                 _=self.stop.cancelled()=>return,
-                result=relay::pair(&self.local,&self.status)=>match result{
+                result=relay::pair(&self.local,&self.status,prefer_http)=>match result{
                     Err(_)=>{
                         failures+=1;
+                        prefer_http=false;
+                        self.status.send_modify(|s|s.last_error="HTTPS · обмен ключами");
                         if !self.local.host&&failures>=5{break}
                         self.retry(failures).await;
                         continue
@@ -146,20 +149,28 @@ impl Context {
                     Ok(pair)=>pair,
                 }
             };
-            let (tx, rx) = mpsc::channel(24);
+            let http = matches!(&socket, relay::Link::Https(_));
+            self.status.send_modify(|s| {
+                s.signal = if http { "HTTPS" } else { "WebSocket" };
+                s.reason = "Проверяем маршруты…";
+            });
+            let (tx, rx) = mpsc::channel(64);
             let (events, inbox) = mpsc::channel(128);
             let stop = CancellationToken::new();
-            let worker = tokio::spawn(relay::pump(socket, rx, events.clone()));
+            let worker = tokio::spawn(socket.pump(rx, events.clone()));
             let start = Instant::now();
             let bye = self
                 .exchange(remote, ch, tx, events, inbox, stop.clone())
                 .await;
             stop.cancel();
             worker.abort();
+            prefer_http = !http && !bye && self.status.borrow().path.is_none();
             if bye && !self.local.host {
                 break;
             }
-            if bye || start.elapsed() > Duration::from_secs(20) {
+            if bye
+                || (start.elapsed() > Duration::from_secs(20) && self.status.borrow().received > 0)
+            {
                 failures = 0
             } else {
                 failures += 1;
@@ -181,6 +192,7 @@ impl Context {
         self.status.send_modify(|s| {
             *s = Status {
                 mode: self.local.policy.mode,
+                last_error: s.last_error,
                 retries: s.retries + u32::from(failures > 0),
                 reason: if failures > 0 {
                     "Нет связи. Повторяем…"
@@ -224,6 +236,7 @@ impl Context {
         let (turn, trx) = mpsc::channel(64);
         let mut turn_rx = Some(trx);
         let mut stats = self.status.borrow().clone();
+        let http = stats.signal == "HTTPS";
         stats.direct = "проверка";
         stats.mode = mode;
         stats.turn = if mode == Mode::Auto {
@@ -250,6 +263,7 @@ impl Context {
                 _=timer.tick()=>{
                     let m=self.audio.muted.load(Ordering::Relaxed);
                     for (i,lane) in lanes.iter_mut().enumerate(){
+                        if i==WS&&http{continue}
                         let standby=stats.path.is_some_and(|p|p<PATHS[i]);
                         lane.probe(&mut ch,m,muted!=m,standby);
                     }
@@ -265,12 +279,22 @@ impl Context {
                         stats.direct="повтор проверки";
                     }
                     stats.rounds=direct.number;
+                    if http && mode!=Mode::DirectOnly && stats.path.is_none()&&live.elapsed()>Duration::from_secs(7){
+                        stats.reason="HTTPS · ждём голосовой канал…";
+                    }
                     if mode==Mode::DirectOnly && stats.path.is_none(){
                         stats.reason=if live.elapsed()>Duration::from_secs(6){"Нет прямой связи · повторяем…"}else{"Проверяем прямую связь…"};
                     }
+                    if stats.remote.is_none()&&start.elapsed()>Duration::from_secs(if http{10}else{4}){
+                        self.status.send_modify(|s|s.last_error=if http{"HTTPS · нет данных участника"}else{"WebSocket · нет данных участника"});
+                        return false
+                    }
                     if stats.path.is_some(){live=Instant::now();}
                     else if mode==Mode::DirectOnly&&lanes[WS].ok.is_some_and(|t|t.elapsed()<TTL){ /* signalling only */ }
-                    else if live.elapsed()>Duration::from_secs(10){return false}
+                    else if live.elapsed()>Duration::from_secs(if http{25}else{10}){
+                        self.status.send_modify(|s|s.last_error="Не подтверждён голосовой маршрут");
+                        return false
+                    }
                     if mode==Mode::Auto && !e.policy.no_turn && !requested && peer_pass.is_some() && start.elapsed()>Duration::from_millis(300)
                         &&stats.path!=Some(Path::Direct) && (e.host||peer_pass==Some(false)){
                         if let Some(token)=pass.take(){
@@ -321,7 +345,7 @@ impl Context {
                         let [23,kind,packet @ ..]=data.as_slice()else{continue};
                         if path==Path::Turn && mode!=Mode::Auto{continue}
                         if *kind==4{
-                            if path==Path::WebSocket&&(mode==Mode::DirectOnly||e.policy.no_wss_media){continue}
+                            if path==Path::WebSocket&&(http||mode==Mode::DirectOnly||e.policy.no_wss_media){continue}
                             if let Ok(bytes)=ch.receive(&call,Instant::now(),packet,&mut buffer)
                             &&let Some(frame)=codec.decode(bytes){
                                 stats.received+=1;
@@ -339,7 +363,7 @@ impl Context {
                             },
                             Signal::Pong(id,m) if lanes[i].answered(id)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}
-                                if i==WS&&mode==Mode::DirectOnly{continue}
+                                if i==WS&&(http||mode==Mode::DirectOnly){continue}
                                 if i==WS&&(e.policy.no_wss_media||start.elapsed()<Duration::from_millis(700)){
                                     lanes[i].ok=None;
                                     continue

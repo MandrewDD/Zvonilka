@@ -52,6 +52,9 @@ public final class CallService extends Service {
             .addAction(new Notification.Action.Builder(null, "Выйти", end).build()).build());
         audio = getSystemService(AudioManager.class);
         audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        SharedPreferences prefs=getSharedPreferences("voice",MODE_PRIVATE);
+        listening=prefs.getBoolean("listen",true);
+        if(prefs.getBoolean("loud",false))speaker(true);
         active = this;
         running = true;
         player = new Thread(this::play, "voice-out");

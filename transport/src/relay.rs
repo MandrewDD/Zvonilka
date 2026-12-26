@@ -17,10 +17,84 @@ async fn hello(s: &mut Socket, len: usize) -> Fallible<Vec<u8>> {
     }
 }
 
+pub enum Link {
+    Socket(Socket),
+    Https(https::Http),
+}
+impl Link {
+    pub async fn pump(self, rx: mpsc::Receiver<Vec<u8>>, events: mpsc::Sender<Event>) {
+        match self {
+            Self::Socket(s) => pump(s, rx, events).await,
+            Self::Https(h) => h.pump(rx, events).await,
+        }
+    }
+}
+
 pub async fn pair(
     e: &Endpoint,
     status: &watch::Sender<Status>,
+    prefer_http: bool,
+) -> Fallible<(Link, Peer, Channel)> {
+    let ws = async {
+        let (s, p, c) = websocket(e, status).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((Link::Socket(s), p, c))
+    };
+    if e.host {
+        // A phone unable to upgrade to WebSocket can still reach a waiting host.
+        // Continue listening on both paths, even after a failed WS handshake.
+        let listener = async {
+            let mut attempt = 0;
+            loop {
+                if let Ok((s, p, c)) = websocket(e, status).await {
+                    return Ok((Link::Socket(s), p, c));
+                }
+                failed_ws(status);
+                attempt = (attempt + 1).min(4);
+                tokio::time::sleep(Duration::from_millis(900 * attempt)).await;
+            }
+        };
+        tokio::select! {
+            result=listener=>result,
+            result=https::Http::host(e,status)=>{
+                let (h,p,c)=result?;Ok((Link::Https(h),p,c))
+            }
+        }
+    } else {
+        if !prefer_http {
+            if let Ok(Ok(connected)) = timeout(Duration::from_secs(4), ws).await {
+                return Ok(connected);
+            }
+            failed_ws(status);
+        }
+        let (h, p, c) = https::Http::guest(e, status).await?;
+        Ok((Link::Https(h), p, c))
+    }
+}
+fn failed_ws(status: &watch::Sender<Status>) {
+    status.send_modify(|s| {
+        s.last_error = if s.reason == "Устанавливаем связь…" {
+            "WebSocket · обмен ключами"
+        } else {
+            "WebSocket · ожидание или подключение"
+        };
+        if s.waiting_http {
+            s.signal = "HTTPS";
+            s.reason = "Ждём собеседника";
+        } else {
+            s.reason = "Нет связи. Повторяем…";
+            s.signal = "";
+        }
+        s.retries += 1;
+    });
+}
+async fn websocket(
+    e: &Endpoint,
+    status: &watch::Sender<Status>,
 ) -> Fallible<(Socket, Peer, Channel)> {
+    #[cfg(test)]
+    if e.policy.block_ws {
+        return Err("simulated connection failure".into());
+    }
     let role = if e.host { "host" } else { "guest" };
     let mut req =
         format!("wss://zvonilka-groups.moseenkowam.workers.dev/v1/{role}").into_client_request()?;
@@ -42,6 +116,7 @@ pub async fn pair(
     {
         return Err("protocol".into());
     }
+    status.send_modify(|s| s.signal = "WebSocket");
     if e.host {
         status.send_modify(|s| s.reason = "Ждём собеседника");
     }
@@ -60,6 +135,10 @@ pub async fn pair(
         }
     }
     status.send_modify(|s| s.reason = "Устанавливаем связь…");
+    #[cfg(test)]
+    if e.policy.break_hello {
+        return Err("simulated handshake failure".into());
+    }
     timeout(Duration::from_secs(6), async {
         if e.host {
             let msg = hello(&mut s, 80).await?;

@@ -36,4 +36,8 @@ try{
 & "$build\zipalign.exe" -P 16 4 "$tmp\unsigned.apk" "$tmp\aligned.apk"
 if ($LASTEXITCODE){throw 'zipalign'}
 & "$PSScriptRoot/android/Sign.ps1" $build "$tmp\aligned.apk" "$out\Zvonilka.apk"
-Get-FileHash "$out\Zvonilka.apk"
+$release=Get-Item "$out\Zvonilka.apk"
+$hash=Get-FileHash $release.FullName
+$info=@{version=$version;code=[int]$manifest.manifest.versionCode;sha256=$hash.Hash.ToLowerInvariant();size=$release.Length}
+[IO.File]::WriteAllText("$out\android.json",($info|ConvertTo-Json -Compress))
+$hash

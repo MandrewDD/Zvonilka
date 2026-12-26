@@ -1,5 +1,6 @@
 //! Zvonilka two-party internet transport. Audio, signalling and route
 //! health run independently of the UI and of the OS window event loop.
+mod https;
 mod ice;
 mod media;
 mod relay;
@@ -55,6 +56,9 @@ impl Mode {
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub mode: Mode,
+    waiting_http: bool,
+    pub signal: &'static str,
+    pub last_error: &'static str,
     pub remote: Option<(String, bool)>,
     pub path: Option<Path>,
     pub tls: bool,
@@ -81,8 +85,14 @@ impl Status {
     }
     pub fn report(&self) -> String {
         format!(
-            "Звонилка Rust\nРежим — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
             self.mode.label(),
+            self.signal,
+            if self.last_error.is_empty() {
+                "нет"
+            } else {
+                self.last_error
+            },
             self.label(),
             self.direct,
             self.rounds,
@@ -101,6 +111,10 @@ impl Status {
 #[derive(Clone, Copy, Default)]
 struct Policy {
     mode: Mode,
+    #[cfg(test)]
+    block_ws: bool,
+    #[cfg(test)]
+    break_hello: bool,
     no_direct: bool,
     no_turn: bool,
     no_wss_media: bool,

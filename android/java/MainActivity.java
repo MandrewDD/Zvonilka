@@ -21,9 +21,11 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout content;
     private EditText name;
-    private TextView title,status,route,peer,microphone,loud,mute,me,modeLabel,modeHint;
+    private TextView title,status,route,peer,microphone,loud,mute,me,modeLabel,modeHint,updateButton;
     private String pending;
-    private boolean room;
+    private boolean room,visible;
+    private String updateResult;
+    private boolean readyToInstall;
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private void toast(String message){Toast.makeText(this,message,Toast.LENGTH_SHORT).show();}
     private TextView label(String s,int size,int color,int top){
@@ -65,14 +67,24 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putString("pending",pending);
     }
-    @Override protected void onResume(){super.onResume();refresh();}
-    @Override protected void onPause(){timer.removeCallbacksAndMessages(null);super.onPause();}
+    @Override protected void onResume(){super.onResume();visible=true;refresh();showUpdateResult();}
+    @Override protected void onPause(){visible=false;timer.removeCallbacksAndMessages(null);super.onPause();}
     private void header(){
         content.removeAllViews();
         TextView h=label("  Звонилка",19,FG,0);
         h.setTypeface(Typeface.DEFAULT_BOLD);
         h.setCompoundDrawablesWithIntrinsicBounds(R.drawable.voice,0,0,0);
         h.setGravity(Gravity.CENTER_VERTICAL);
+        content.removeView(h);
+        LinearLayout row=new LinearLayout(this);
+        content.addView(row,new LinearLayout.LayoutParams(-1,dp(48)));
+        row.addView(h,new LinearLayout.LayoutParams(0,-1,1f));
+        TextView gear=new TextView(this);
+        gear.setText("⚙  Настройки");
+        gear.setTextColor(FG);gear.setTextSize(15);gear.setGravity(Gravity.CENTER);
+        gear.setPadding(dp(10),0,dp(4),0);
+        gear.setOnClickListener(v->settings());
+        row.addView(gear,new LinearLayout.LayoutParams(-2,-1));
     }
     private void home(){
         room=false;
@@ -90,11 +102,29 @@ public final class MainActivity extends Activity {
         action("＋   Создать комнату",LIGHT,24,v->begin(""));
         action("↪   Войти в комнату",PANEL,10,v->join());
         space();
-        modeLabel=action("",PANEL,32,v->settings());
-        modeLabel.setTextSize(14);
+        modeLabel=label("",14,FG,24);
+        modeLabel.setGravity(Gravity.CENTER_VERTICAL);
+        modeLabel.setOnClickListener(v->settings());
         modeHint=label("",13,DIM,12);
         updateMode();
-        label("v0.6.1   ·   Android",13,DIM,20);
+        LinearLayout footer=new LinearLayout(this);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(48));
+        params.topMargin=dp(20);
+        content.addView(footer,params);
+        TextView version=new TextView(this);
+        String number="";
+        try{number=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(PackageManager.NameNotFoundException ignored){}
+        version.setText("v"+number+"   ·   Android");
+        version.setTextSize(13);version.setTextColor(DIM);version.setGravity(Gravity.CENTER_VERTICAL);
+        footer.addView(version,new LinearLayout.LayoutParams(0,-1,1));
+        updateButton=new TextView(this);
+        updateButton.setTextSize(16);updateButton.setGravity(Gravity.CENTER);updateButton.setTextColor(FG);
+        updateButton.setPadding(dp(12),0,dp(4),0);
+        footer.addView(updateButton,new LinearLayout.LayoutParams(-2,-1));
+        updateButton.setOnClickListener(v->Updater.check(this));
+        updateStatus(null);
+        showUpdateResult();
         if(CallService.lastMessage!=null){toast(CallService.lastMessage);CallService.lastMessage=null;}
     }
     private void updateMode(){
@@ -103,10 +133,73 @@ public final class MainActivity extends Activity {
         modeHint.setText(mode==0?"Приоритет у прямой связи":mode==1?"Резервный канал — WebSocket":"Без передачи голоса через серверы");
     }
     private void settings(){
-        new AlertDialog.Builder(this).setTitle("Соединение")
-            .setSingleChoiceItems(MODES,prefs.getInt("mode",0),(d,i)->{
-                prefs.edit().putInt("mode",i).apply();updateMode();d.dismiss();
-            }).setNegativeButton("Закрыть",null).show();
+        LinearLayout body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24),dp(12),dp(24),dp(6));
+        TextView subtitle=new TextView(this);
+        subtitle.setText(room?"Соединение · смена после выхода":"Соединение");
+        subtitle.setTextSize(16);subtitle.setTextColor(FG);body.addView(subtitle);
+        RadioGroup group=new RadioGroup(this);
+        int mode=prefs.getInt("mode",0);
+        if(room)try{
+            int effective=java.util.Arrays.asList(MODES).indexOf(new JSONObject(Native.state()).getString("mode"));
+            if(effective>=0)mode=effective;
+        }catch(Exception ignored){}
+        String[] hints={"Сначала прямой канал, затем резерв","Резервный канал — WebSocket","Без передачи голоса через серверы"};
+        for(int i=0;i<MODES.length;i++){
+            RadioButton choice=new RadioButton(this);
+            choice.setText(MODES[i]);choice.setId(i+1);choice.setEnabled(!room);
+            group.addView(choice,new RadioGroup.LayoutParams(-1,dp(46)));
+        }
+        group.check(mode+1);body.addView(group);
+        TextView hint=new TextView(this);
+        hint.setText(hints[mode]);hint.setTextColor(DIM);body.addView(hint);
+        group.setOnCheckedChangeListener((g,id)->{
+            if(room||id<1)return;
+            prefs.edit().putInt("mode",id-1).apply();
+            hint.setText(hints[id-1]);updateMode();
+        });
+        TextView sound=new TextView(this);sound.setText("Звук");sound.setTextColor(FG);
+        sound.setTextSize(16);sound.setPadding(0,dp(22),0,dp(4));body.addView(sound);
+        CheckBox speaker=new CheckBox(this);
+        speaker.setText("Громкая связь при входе");
+        speaker.setChecked(prefs.getBoolean("loud",false));
+        speaker.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("loud",on).apply());
+        body.addView(speaker);
+        CheckBox listen=new CheckBox(this);
+        listen.setText("Слышать собеседника при входе");
+        listen.setChecked(prefs.getBoolean("listen",true));
+        listen.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("listen",on).apply());
+        body.addView(listen);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        new AlertDialog.Builder(this).setTitle("Настройки").setView(scroll).setPositiveButton("Готово",null).show();
+    }
+    void updateStatus(String text){
+        if(updateButton==null)return;
+        updateButton.setText(text==null?"↻  Обновить":text);
+        updateButton.setEnabled(text==null);
+    }
+    void finishUpdate(String message,boolean ready){
+        updateStatus(null);
+        updateResult=message;readyToInstall=ready;
+        showUpdateResult();
+    }
+    private void showUpdateResult(){
+        if(room||!visible||isFinishing()||isDestroyed()||updateResult==null)return;
+        String message=updateResult;updateResult=null;
+        if(!readyToInstall){toast(message);return;}
+        new AlertDialog.Builder(this).setTitle(message)
+            .setMessage("Android попросит подтвердить установку обновления.")
+            .setNegativeButton("Позже",null).setPositiveButton("Установить",(d,i)->install(true)).show();
+    }
+    private void install(boolean request){
+        if(room)return;
+        try{Updater.install(this,request);}
+        catch(RuntimeException e){toast("Установка не разрешена или отменена");}
+    }
+    @Override protected void onActivityResult(int code,int result,Intent data){
+        super.onActivityResult(code,result,data);
+        if(code==Updater.PERMISSION)install(false);
     }
     private void copy(String value,String msg){
         ClipboardManager cb=getSystemService(ClipboardManager.class);

@@ -1,7 +1,10 @@
 use super::*;
 use std::{thread::sleep, time::Instant};
 fn check(policy: Policy, wanted: &[Path]) {
-    let host = Internet::open(None, "host", policy).unwrap();
+    check_pair(policy, policy, wanted, false)
+}
+fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool) {
+    let host = Internet::open(None, "host", host_policy).unwrap();
     let guest = Internet::open(Some(&host.link), "guest", policy).unwrap();
     let sources = [host.input(), guest.input()];
     let sinks = [host.output(), guest.output()];
@@ -28,6 +31,17 @@ fn check(policy: Policy, wanted: &[Path]) {
                     * 4500.) as i16)
                     .to_le_bytes()[j % 2]
             });
+            if s[i].path.is_some() {
+                if https {
+                    assert_eq!(s[i].signal, "HTTPS");
+                    assert_ne!(s[i].path, Some(Path::WebSocket));
+                }
+                if i == 0 {
+                    host.mute(false)
+                } else {
+                    guest.mute(false)
+                }
+            }
             sources[i].push(b);
             if let Some(frame) = sinks[i].pop()
                 && s[i].path == Some(wanted[step])
@@ -191,4 +205,57 @@ fn one_guest_disables_turn_for_both() {
             }
         }
     }
+}
+
+#[test]
+#[ignore]
+fn https_guest_offline_ws_direct() {
+    let p = Policy {
+        mode: Mode::DirectOnly,
+        ..Default::default()
+    };
+    check_pair(
+        p,
+        Policy {
+            block_ws: true,
+            ..p
+        },
+        &[Path::Direct],
+        true,
+    );
+}
+#[test]
+#[ignore]
+fn https_host_offline_ws_turn() {
+    let p = Policy {
+        no_direct: true,
+        guest_only_pass: true,
+        ..Default::default()
+    };
+    check_pair(
+        Policy {
+            block_ws: true,
+            ..p
+        },
+        p,
+        &[Path::Turn],
+        true,
+    );
+}
+#[test]
+#[ignore]
+fn https_break_after_ready() {
+    let p = Policy {
+        mode: Mode::NoTurn,
+        ..Default::default()
+    };
+    check_pair(
+        p,
+        Policy {
+            break_hello: true,
+            ..p
+        },
+        &[Path::Direct],
+        true,
+    );
 }
