@@ -1,0 +1,13 @@
+[package]
+name = "zvonilka-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+snow = "0.10.3"
+zeroize = "1.9"
+
+[lints.rust]
+unsafe_code = "forbid"

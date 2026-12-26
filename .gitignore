@@ -7,6 +7,7 @@ artifacts/
 *.pfx
 *.log
 FodyWeavers.xsd
+engine/target/
 costuraX86/
 costuraX64/
 .wrangler/
