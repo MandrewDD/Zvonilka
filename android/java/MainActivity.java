@@ -23,6 +23,8 @@ public final class MainActivity extends Activity {
     private EditText name;
     private TextView title,status,route,peer,microphone,loud,mute,me,modeLabel,modeHint,updateButton;
     private String pending;
+    private static final int SAVE_LOG=707;
+    private TextView logStatus;
     private boolean room,visible;
     private String updateResult;
     private boolean readyToInstall;
@@ -183,8 +185,35 @@ public final class MainActivity extends Activity {
         listen.setChecked(prefs.getBoolean("listen",true));
         listen.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("listen",on).apply());
         body.addView(listen);
+        TextView diagnostics=new TextView(this);
+        diagnostics.setText("Диагностика связи");diagnostics.setTextColor(FG);
+        diagnostics.setTextSize(16);diagnostics.setPadding(0,dp(22),0,dp(4));body.addView(diagnostics);
+        CheckBox sharing=new CheckBox(this);
+        sharing.setText("Делиться данными аналитики");
+        sharing.setChecked(prefs.getBoolean("analytics",false));
+        sharing.setOnCheckedChangeListener((button,on)->{
+            prefs.edit().putBoolean("analytics",on).apply();
+            if(room)Native.share(on);
+        });
+        body.addView(sharing);
+        TextView note=new TextView(this);
+        note.setText("С собеседником в этом и будущих звонках. Без голоса, имён, IP-адресов и ссылок.");
+        note.setTextColor(DIM);body.addView(note);
+        if(room){
+            logStatus=new TextView(this);
+            logStatus.setTextColor(DIM);logStatus.setPadding(0,dp(8),0,dp(8));body.addView(logStatus);
+            Button save=new Button(this);
+            save.setText("Сохранить журнал");save.setAllCaps(false);
+            save.setOnClickListener(v->{
+                Intent file=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json").putExtra(Intent.EXTRA_TITLE,"Zvonilka-"+System.currentTimeMillis()+".json");
+                try{startActivityForResult(file,SAVE_LOG);}
+                catch(ActivityNotFoundException e){toast("Нет приложения для сохранения файла");}
+            });
+            body.addView(save);
+        }
         ScrollView scroll=new ScrollView(this);scroll.addView(body);
-        new AlertDialog.Builder(this).setTitle("Настройки").setView(scroll).setPositiveButton("Готово",null).show();
+        new AlertDialog.Builder(this).setTitle("Настройки").setView(scroll).setPositiveButton("Готово",null).setOnDismissListener(d->logStatus=null).show();
     }
     void updateStatus(String text){
         if(updateButton==null)return;
@@ -212,6 +241,20 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(code==Updater.PERMISSION)install(false);
+        if(code==SAVE_LOG && result==RESULT_OK && data!=null && data.getData()!=null){
+            android.net.Uri uri=data.getData();
+            new Thread(()->{
+                try{
+                    String log=Native.journal();
+                    if(log==null)throw new java.io.IOException();
+                    try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                        if(out==null)throw new java.io.IOException();
+                        out.write(log.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    runOnUiThread(()->toast("Журнал сохранён"));
+                }catch(Exception e){runOnUiThread(()->toast("Не удалось сохранить журнал"));}
+            },"save-log").start();
+        }
     }
     private void copy(String value,String msg){
         ClipboardManager cb=getSystemService(ClipboardManager.class);
@@ -308,6 +351,10 @@ public final class MainActivity extends Activity {
         CallService c=CallService.active;
         if(room && c!=null)try{
             JSONObject state=new JSONObject(Native.state());
+            if(logStatus!=null){
+                int events=state.optInt("peerEvents");
+                logStatus.setText(events==0?"Пока доступны только ваши данные":"Событий от собеседника · "+events);
+            }
             String other=state.getString("name");
             boolean ready=state.getBoolean("ready");
             String owner=CallService.host?CallService.name:other;

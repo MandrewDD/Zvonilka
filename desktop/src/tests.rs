@@ -135,6 +135,7 @@ fn transport_selection_and_legacy_preferences() {
     use zvonilka_net::Mode;
     let saved: Preferences = serde_json::from_str(r#"{"internet":true,"forward":false}"#).unwrap();
     assert_eq!(saved.connection, Mode::Auto);
+    assert!(!saved.analytics);
     let mut t = UiTest::new();
     t.height = 820.;
     t.app.settings = true;
@@ -146,6 +147,10 @@ fn transport_selection_and_legacy_preferences() {
     let roundtrip: Preferences =
         serde_json::from_slice(&serde_json::to_vec(&t.app.prefs).unwrap()).unwrap();
     assert_eq!(roundtrip.connection, Mode::DirectOnly);
+    t.height = 930.;
+    t.frame(vec![]);
+    t.click(118., 697.);
+    assert!(t.app.prefs.analytics);
     t.click(75., 517.);
     assert_eq!(t.app.prefs.connection, Mode::Auto);
 }

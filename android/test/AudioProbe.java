@@ -16,6 +16,7 @@ public final class AudioProbe extends Instrumentation {
             int mode=Integer.parseInt(args.getString("mode","0"));
             if(Native.open(args.getString("invite"),"Android",mode)==null)throw new IllegalStateException();
 
+            Native.share(true);
             Native.filters(true,true);
             byte[] frame=new byte[Native.FRAME_BYTES];
             try(java.io.DataInputStream speech=new java.io.DataInputStream(getContext().getAssets().open("test.pcm"))){
@@ -36,6 +37,9 @@ public final class AudioProbe extends Instrumentation {
             JSONObject state=new JSONObject(Native.state());
             out.putString("report",state.getString("report"));
             out.putInt("audible",heard);
+            JSONObject log=new JSONObject(Native.journal());
+            out.putInt("peerEvents",log.getInt("peer_events"));
+            if(log.getInt("peer_events")==0 || log.getInt("local_events")==0)throw new IllegalStateException("missing timeline");
             if(state.getLong("sent")<50)heard=0;
         } catch(Exception e){heard=0;out.putString("error",e.getClass().getSimpleName());}
         finally{Native.leave();}

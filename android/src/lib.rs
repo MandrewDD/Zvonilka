@@ -83,6 +83,7 @@ pub extern "system" fn Java_org_zvonilka_app_Native_state(env: JNIEnv, _: JClass
         "muted":s.remote.as_ref().is_none_or(|r|r.1),
         "ready":s.path.is_some(),"micMuted":room.net.is_muted(),
         "ended":s.ended,
+        "peerEvents":room.net.journal.peer_count(),
         "route":s.label(),
         "mode":s.mode.label(),
         "report":s.report(),
@@ -150,4 +151,21 @@ pub extern "system" fn Java_org_zvonilka_app_Native_play(
 pub extern "system" fn Java_org_zvonilka_app_Native_leave(_: JNIEnv, _: JClass) {
     let previous = ROOM.lock().ok().and_then(|mut lock| lock.take());
     drop(previous);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_share(_: JNIEnv, _: JClass, enabled: jboolean) {
+    if let Ok(lock) = ROOM.lock()
+        && let Some(room) = lock.as_ref()
+    {
+        room.net.journal.share(enabled != 0);
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_journal(env: JNIEnv, _: JClass) -> jstring {
+    let log = ROOM
+        .lock()
+        .ok()
+        .and_then(|lock| lock.as_ref().map(|r| r.net.journal.clone()));
+    log.map_or(std::ptr::null_mut(), |j| string(&env, &j.export()))
 }

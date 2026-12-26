@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::Stage;
 use crate::recovery::Recovery;
 use std::time::Instant;
 use tokio::time::{MissedTickBehavior, interval, sleep};
@@ -6,6 +7,7 @@ use zvonilka_core::{Channel, MAX_PACKET};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Signal {
+    Diag(journal::Message),
     Limits(Mode),
     Info(String, bool),
     Auth(u32, String, String),
@@ -17,10 +19,11 @@ pub enum Signal {
     Bye,
 }
 pub enum Event {
+    Stage(Path, Stage),
     Local(Signal),
     Up(Path, mpsc::Sender<Vec<u8>>, bool),
     Data(Path, Vec<u8>),
-    Credentials(Option<relay::Credentials>),
+    Credentials(Option<relay::Credentials>, Option<journal::AccessError>),
     Down(Path),
 }
 const PATHS: [Path; 3] = [Path::Direct, Path::Turn, Path::WebSocket];
@@ -29,6 +32,7 @@ const WS: usize = 2;
 const TTL: Duration = Duration::from_secs(3);
 #[derive(Default)]
 struct Lane {
+    rtt: Option<u32>,
     tx: Option<mpsc::Sender<Vec<u8>>>,
     last: Option<Instant>,
     pending: std::collections::VecDeque<(u64, Instant)>,
@@ -88,6 +92,7 @@ impl Lane {
         if sent.elapsed() >= TTL {
             return false;
         }
+        self.rtt = Some(sent.elapsed().as_millis() as u32);
         self.ok = Some(Instant::now());
         true
     }
@@ -128,6 +133,7 @@ impl Direct {
         source: &'static str,
     ) {
         *self = Self::new(e, n, parent);
+        stats.stages[0] = Stage::Init;
         stats.candidates = [0; 2];
         stats.reflexive = [0; 2];
         stats.confirmed_candidates = 0;
@@ -150,13 +156,28 @@ impl Drop for Direct {
 }
 
 impl Context {
+    async fn pair(&self, prefer_http: bool) -> Fallible<(relay::Link, Peer, Channel)> {
+        let mut statuses = self.status.subscribe();
+        let pairing = relay::pair(&self.local, &self.status, prefer_http);
+        tokio::pin!(pairing);
+        loop {
+            self.journal.record(
+                &statuses.borrow_and_update(),
+                self.audio.muted.load(Ordering::Relaxed),
+            );
+            tokio::select! {
+                result=&mut pairing=>return result,
+                _=statuses.changed()=>{}
+            }
+        }
+    }
     pub async fn run(&mut self) {
         let mut failures = 0u32;
         let mut prefer_http = false;
         while !self.stop.is_cancelled() {
             let (socket, remote, ch) = tokio::select! {
                 _=self.stop.cancelled()=>return,
-                result=relay::pair(&self.local,&self.status,prefer_http)=>match result{
+                result=self.pair(prefer_http)=>match result{
                     Err(_)=>{
                         failures+=1;
                         prefer_http=false;
@@ -168,6 +189,7 @@ impl Context {
                     Ok(pair)=>pair,
                 }
             };
+            self.journal.bind(remote);
             let http = matches!(&socket, relay::Link::Https(_));
             self.status.send_modify(|s| {
                 s.signal = if http { "HTTPS" } else { "WebSocket" };
@@ -181,6 +203,10 @@ impl Context {
             let bye = self
                 .exchange(remote, ch, tx, events, inbox, stop.clone())
                 .await;
+            self.journal.record(
+                &self.status.borrow(),
+                self.audio.muted.load(Ordering::Relaxed),
+            );
             stop.cancel();
             worker.abort();
             prefer_http = !http && !bye && self.status.borrow().path.is_none();
@@ -205,6 +231,7 @@ impl Context {
             s.ended = true;
             s.reason = "Комната закрыта или недоступна";
         });
+        self.journal.record(&self.status.borrow(), true);
     }
     async fn retry(&self, failures: u32) {
         self.audio.muted.store(true, Ordering::Relaxed);
@@ -256,6 +283,9 @@ impl Context {
         let mut turn_rx = Some(trx);
         let mut stats = self.status.borrow().clone();
         let http = stats.signal == "HTTPS";
+        if !e.policy.no_direct {
+            stats.stages[0] = Stage::Init;
+        }
         stats.direct = "проверка";
         stats.round_source = "вход";
         stats.mode = mode;
@@ -283,6 +313,12 @@ impl Context {
                 _=timer.tick()=>{
                     let m=self.audio.muted.load(Ordering::Relaxed);
                     for (i,lane) in lanes.iter_mut().enumerate(){
+                        while lane.pending.front().is_some_and(|(_,t)| t.elapsed()>=TTL){
+                            lane.pending.pop_front();
+                            stats.metrics.timeouts[i]+=1;
+                            lane.rtt=None;
+                        }
+                        stats.metrics.rtt_ms[i]=lane.rtt;
                         if i==WS&&http{continue}
                         let standby=stats.path.is_some_and(|p|p<PATHS[i]);
                         lane.probe(&mut ch,m,muted!=m,standby);
@@ -352,7 +388,15 @@ impl Context {
                             relay::request(e.room.clone(),token,events.clone(),stop.clone());
                         }else if peer_pass==Some(false){stats.turn="нет доступа";}
                     }
+                    stats.metrics.gaps=codec.gaps;
+                    stats.metrics.late=codec.late;
+                    self.journal.record(&stats,muted);
                     self.status.send_replace(stats.clone());
+                    let index=PATHS.iter().position(|p|Some(*p)==stats.path).unwrap_or(WS);
+                    let lane=&lanes[index];
+                    if stats.remote.is_some() && lane.tx.as_ref().is_some_and(|q|q.capacity()>4){
+                        self.journal.send(http && index==WS,|msg|lane.control(&mut ch,&Signal::Diag(msg)));
+                    }
                 },
                 Some(frame)=self.mic.recv()=>{
                     if self.audio.muted.load(Ordering::Relaxed)||stats.path.is_none(){continue}
@@ -360,7 +404,7 @@ impl Context {
                     if let Some(n)=codec.encode(frame,&mut payload)
                     &&let Ok((path,packet))=ch.send(&call,Instant::now(),&payload[..n],&mut buffer)
                     && let Some(i)=PATHS.iter().position(|p|*p==path)
-                    &&lanes[i].send(4,packet){stats.sent+=1;}
+                    {if lanes[i].send(4,packet){stats.sent+=1;}else{stats.metrics.send_drops+=1;}}
                 },
                 Some(event)=direct.next(&mut inbox)=>match event{
                     Event::Local(signal)=>{
@@ -369,16 +413,24 @@ impl Context {
                             _=>{lanes[WS].control(&mut ch,&signal);}
                         }
                     },
-                    Event::Credentials(creds)=>{
+                    Event::Credentials(creds,error)=>{
+                        stats.turn_access_error=error;
                         if let (Some(c),Some(rx))=(creds,turn_rx.take()){
                             stats.turn="проверка";
+                            stats.stages[1]=Stage::Init;
                             ice::start(e.host,e.policy,Some(c),rx,events.clone(),stop.clone());
                         }else{stats.turn="ошибка получения доступа";}
+                    },
+                    Event::Stage(path,stage)=>{
+                        stats.stages[usize::from(path==Path::Turn)]=stage;
+                        self.journal.record(&stats,muted);
                     },
                     Event::Up(path,tx,tls)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
                         lanes[i].tx=Some(tx);
                         if path==Path::Turn{stats.tls=tls;}
+                        stats.stages[i]=Stage::Connected;
+                        self.journal.record(&stats,muted);
                     },
                     Event::Down(path)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
@@ -386,6 +438,8 @@ impl Context {
                         lanes[i]=Lane::default();
                         if i==0{stats.direct="нет ответа";}
                         if i==1{stats.turn="нет ответа";}
+                        if i==WS {stats.signal_down=true;}else{stats.stages[i]=stats.stages[i].down();}
+                        self.journal.record(&stats,muted);
                     },
                     Event::Data(path,data)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
@@ -396,14 +450,15 @@ impl Context {
                             if let Ok(bytes)=ch.receive(&call,Instant::now(),packet,&mut buffer)
                             &&let Some(frame)=codec.decode(bytes){
                                 stats.received+=1;
-                                let _=self.out.try_send(frame);
-                            }
+                                if self.out.try_send(frame).is_err(){stats.metrics.playback_drops+=1;}
+                            }else{stats.metrics.rejected_audio+=1;}
                             continue
                         }
                         if *kind!=3{continue}
                         let Ok(plain)=ch.open_probe(packet)else{continue};
                         let Ok(signal)=serde_json::from_slice::<Signal>(&plain)else{continue};
                         match signal{
+                            Signal::Diag(msg)=>self.journal.receive(msg,lanes[i].rtt),
                             Signal::Ping(id,m)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}
                                 lanes[i].control(&mut ch,&Signal::Pong(id,self.audio.muted.load(Ordering::Relaxed)));

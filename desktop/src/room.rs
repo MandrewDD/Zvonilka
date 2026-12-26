@@ -164,6 +164,7 @@ impl App {
         let name = zvonilka_net::display_name(&self.prefs.name);
         match Internet::start_with_mode(invite, &name, self.prefs.connection) {
             Ok(net) => {
+                net.journal.share(self.prefs.analytics);
                 let host = net.host;
                 let mut me = Member::new(&name, true, host);
                 if !host {

@@ -22,6 +22,7 @@ public final class CallService extends Service {
         if (active != null || link != null) return false;
         link = Native.open(invite, user, mode);
         if (link == null) return false;
+        Native.share(context.getSharedPreferences("voice",MODE_PRIVATE).getBoolean("analytics",false));
         host = invite.isEmpty();
         name = user.isEmpty() ? "Ноу нейм" : user;
         try {

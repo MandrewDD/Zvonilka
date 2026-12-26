@@ -215,11 +215,12 @@ pub fn request(room: String, token: String, events: mpsc::Sender<Event>, stop: C
         tokio::select! {
             _=stop.cancelled()=>{},
             result=fetch=> {
+                let error=result.as_ref().err().map(journal::AccessError::from);
                 let mut creds=result.ok();
                 if let Some(ticket)=creds.as_mut().and_then(|c|c.ticket.take()){
                     let _=events.send(Event::Local(Signal::Ticket(ticket))).await;
                 }
-                let _=events.send(Event::Credentials(creds)).await;
+                let _=events.send(Event::Credentials(creds,error)).await;
             }
         }
     });

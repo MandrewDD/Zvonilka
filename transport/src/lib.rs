@@ -2,6 +2,8 @@
 //! health run independently of the UI and of the OS window event loop.
 mod https;
 mod ice;
+mod journal;
+pub use journal::Journal;
 mod media;
 mod recovery;
 mod relay;
@@ -57,6 +59,10 @@ impl Mode {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    metrics: journal::Metrics,
+    stages: [journal::Stage; 2],
+    signal_down: bool,
+    turn_access_error: Option<journal::AccessError>,
     pub mode: Mode,
     waiting_http: bool,
     pub signal: &'static str,
@@ -207,6 +213,7 @@ pub fn display_name(name: &str) -> String {
     }
 }
 pub struct Internet {
+    pub journal: Journal,
     pub host: bool,
     pub link: String,
     status: watch::Receiver<Status>,
@@ -234,6 +241,7 @@ impl AudioOut {
     }
 }
 struct Context {
+    journal: Journal,
     local: Endpoint,
     status: watch::Sender<Status>,
     audio: Arc<Audio>,
@@ -275,7 +283,10 @@ impl Internet {
             sink: Mutex::new(sink),
             muted: AtomicBool::new(true),
         });
+        let journal = Journal::new(host);
+        journal.record(&status.borrow(), true);
         let mut context = Context {
+            journal: journal.clone(),
             local,
             status: tx,
             audio: shared.clone(),
@@ -302,6 +313,7 @@ impl Internet {
             })
             .map_err(|_| ERR)?;
         Ok(Self {
+            journal,
             host,
             link,
             status,

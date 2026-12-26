@@ -6,6 +6,8 @@ fn check(policy: Policy, wanted: &[Path]) {
 fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool) {
     let host = Internet::open(None, "host", host_policy).unwrap();
     let guest = Internet::open(Some(&host.link), "guest", policy).unwrap();
+    host.journal.share(true);
+    guest.journal.share(true);
     let sources = [host.input(), guest.input()];
     let sinks = [host.output(), guest.output()];
     let mut previous = [None; 2];
@@ -21,6 +23,9 @@ fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool)
         for i in 0..2 {
             if s[i].path != previous[i] || n % 200 == 0 {
                 println!("{}ms {i} {}", start.elapsed().as_millis(), s[i].report());
+                if let Some(error) = s[i].turn_access_error {
+                    println!("TURN access {error:?}");
+                }
                 previous[i] = s[i].path;
             }
             let b = std::array::from_fn(|j| {
@@ -52,7 +57,10 @@ fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool)
                 played[i] += 1;
             }
         }
-        if played.iter().all(|x| *x >= 25) {
+        if played.iter().all(|x| *x >= 25)
+            && host.journal.peer_count() > 0
+            && guest.journal.peer_count() > 0
+        {
             if step > 0
                 && wanted[step] == Path::Direct
                 && (host_policy.retry_after.is_some() || host_policy.lose_direct)
@@ -380,4 +388,36 @@ fn recovery_after_active_direct_loss() {
         &[Path::Direct, Path::WebSocket, Path::Direct],
         false,
     );
+}
+
+#[test]
+#[ignore]
+fn journal_one_way_and_revoke_during_call() {
+    let a = Internet::start(None, "PrivateHostName").unwrap();
+    let b = Internet::start(Some(&a.link), "PrivateGuestName").unwrap();
+    let wait = |check: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !check() {
+            assert!(start.elapsed() < Duration::from_secs(18));
+            sleep(Duration::from_millis(40));
+        }
+    };
+    wait(&|| a.status().path.is_some() && b.status().path.is_some());
+    assert_eq!((a.journal.peer_count(), b.journal.peer_count()), (0, 0));
+    a.journal.share(true);
+    wait(&|| b.journal.peer_count() > 0);
+    assert_eq!(a.journal.peer_count(), 0);
+    let json = b.journal.export();
+    assert!(!json.contains("Private") && !json.contains("zv4_"));
+    let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rows = data["timeline"].as_array().unwrap();
+    assert!(
+        rows.windows(2)
+            .all(|p| p[0]["t_ms"].as_i64() <= p[1]["t_ms"].as_i64())
+    );
+    assert!(rows.iter().any(|e| e["side"] == "host"));
+    assert!(rows.iter().any(|e| e["side"] == "guest"));
+    a.journal.share(false);
+    wait(&|| b.journal.peer_count() == 0);
+    assert!(a.status().path.is_some() && b.status().path.is_some());
 }

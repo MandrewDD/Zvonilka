@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::Stage;
 use relay::Credentials;
 use session::{Event, Signal};
 use tokio::time::{sleep, timeout};
@@ -151,6 +152,7 @@ async fn run(
             }
         })
     }));
+    let _ = events.send(Event::Stage(path, Stage::Gather)).await;
     agent.gather_candidates()?;
     let Some(Signal::Auth(_, u, p)) = rx.recv().await else {
         return Err("credentials".into());
@@ -177,6 +179,7 @@ async fn run(
         }
     };
     let transfer = async {
+        let _ = events.send(Event::Stage(path, Stage::Checks)).await;
         let (_keep, cancel) = mpsc::channel(1);
         let conn: Arc<dyn Conn + Send + Sync> = if host {
             agent.accept(cancel, u, p).await?
@@ -194,8 +197,25 @@ async fn run(
         let mut buf = [0; 1500];
         loop {
             tokio::select! {
-                packet=rx.recv()=>if let Some(packet)=packet{timeout(Duration::from_secs(2),conn.send(&packet)).await??;}else{break},
-                n=conn.recv(&mut buf)=>{let n=n?; if n==0||events.send(Event::Data(path,buf[..n].to_vec())).await.is_err(){break}}
+                packet=rx.recv()=>{
+                    let Some(packet)=packet else{break};
+                    let stage=match timeout(Duration::from_secs(2),conn.send(&packet)).await {
+                        Ok(Ok(_))=>continue,
+                        Ok(Err(_))=>Stage::SendFailed,
+                        Err(_)=>Stage::SendTimeout,
+                    };
+                    let _=events.send(Event::Stage(path,stage)).await;
+                    break
+                },
+                result=conn.recv(&mut buf)=>match result{
+                    Ok(n) if n>0=>{
+                        if events.send(Event::Data(path,buf[..n].to_vec())).await.is_err(){break}
+                    },
+                    _=>{
+                        let _=events.send(Event::Stage(path,Stage::ReceiveFailed)).await;
+                        break
+                    }
+                }
             }
         }
         Ok(())

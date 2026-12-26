@@ -22,6 +22,7 @@ struct Preferences {
     output: String,
     filters: bool,
     gain: bool,
+    analytics: bool,
     radio: bool,
     hotkey: String,
     internet: bool,
@@ -35,6 +36,7 @@ impl Default for Preferences {
             output: String::new(),
             filters: true,
             gain: true,
+            analytics: false,
             radio: false,
             hotkey: "Ё".into(),
             internet: true,
@@ -106,6 +108,7 @@ struct App {
     test: Option<audio::Test>,
     picker: Option<usize>,
     report: String,
+    saving: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     demo: bool,
     capture: Option<PathBuf>,
     updater: Option<std::process::Child>,
@@ -272,6 +275,18 @@ impl App {
                 self.test = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(45));
+            }
+        }
+        if let Some(task) = self.saving.as_ref() {
+            if task.is_finished() {
+                let result = self.saving.take().unwrap().join();
+                self.message(if matches!(result, Ok(Ok(()))) {
+                    "Журнал сохранён в «Загрузки»"
+                } else {
+                    "Не удалось сохранить журнал"
+                });
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
         if let Some(child) = &mut self.updater {

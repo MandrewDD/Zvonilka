@@ -1,6 +1,6 @@
 [package]
 name = "zvonilka-desktop"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2024"
 publish = false
 
@@ -16,7 +16,7 @@ base64 = "0.22"
 image = {version = "0.25",default-features = false, features = ["png","ico"]}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_System_Com"] }
 
 [profile.release]
 strip = true

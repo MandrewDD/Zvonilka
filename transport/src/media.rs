@@ -7,6 +7,8 @@ pub struct Codec {
     seq: u32,
     last: u32,
     quiet: u32,
+    pub(crate) gaps: u64,
+    pub(crate) late: u64,
 }
 impl Codec {
     pub fn new() -> Fallible<Self> {
@@ -20,6 +22,8 @@ impl Codec {
             seq: 0,
             last: 0,
             quiet: 0,
+            gaps: 0,
+            late: 0,
         })
     }
     pub fn encode(&mut self, b: Block, out: &mut [u8; 512]) -> Option<usize> {
@@ -47,12 +51,14 @@ impl Codec {
         }
         let seq = u32::from_be_bytes(b[..4].try_into().ok()?);
         if seq <= self.last {
+            self.late += 1;
             return None;
         }
         let mut samples = [0i16; SAMPLES];
         if self.decoder.decode(&b[4..], &mut samples, false).ok()? != SAMPLES {
             return None;
         }
+        self.gaps += u64::from(seq - self.last - 1);
         self.last = seq;
         Some(std::array::from_fn(|i| samples[i / 2].to_le_bytes()[i % 2]))
     }

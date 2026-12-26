@@ -11,6 +11,7 @@ fn main() {
     let mut mic = Microphone::new(true, true).unwrap();
     let mut pos = 0;
     let host = Internet::start(None, "Windows").unwrap();
+    host.journal.share(true);
     fs::write(&path, &host.link).unwrap();
     host.mute(false);
     let (source, sink) = (host.input(), host.output());
@@ -59,4 +60,14 @@ fn main() {
         host.status().report()
     );
     assert!(frames >= 50);
+    let data: serde_json::Value = serde_json::from_str(&host.journal.export()).unwrap();
+    println!("Windows received {} remote events", data["peer_events"]);
+    assert!(data["peer_events"].as_u64().unwrap() > 0);
+    assert!(
+        data["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["os"] == "Android" && e["side"] == "guest")
+    );
 }

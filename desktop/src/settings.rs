@@ -52,7 +52,10 @@ impl App {
                 .id_salt("sound-settings")
                 .show(ui, |ui| {
                     let w = ui.available_width() - 9.;
-                    let (box_, _) = ui.allocate_exact_size(vec2(w, 670.), Sense::hover());
+                    let (box_, _) = ui.allocate_exact_size(
+                        vec2(w, if self.prefs.internet { 780. } else { 650. }),
+                        Sense::hover(),
+                    );
                     let (x, y) = (box_.left(), box_.top());
                     let back = rect(x, y, 110., 38.);
                     if button(ui, "back", back, Color32::TRANSPARENT).clicked() {
@@ -309,6 +312,51 @@ impl App {
                             self.message("Отчёт скопирован");
                         }
                     }
+                    if self.prefs.internet {
+                        switch(
+                            ui,
+                            rect(x, y + 638., w, 50.),
+                            "Делиться данными аналитики",
+                            "С собеседником в этом и будущих звонках",
+                            &mut self.prefs.analytics,
+                            true,
+                        );
+                        let journal = self
+                            .room
+                            .as_ref()
+                            .and_then(|r| r.net.as_ref())
+                            .map(|n| n.journal.clone());
+                        let info = if let Some(log) = &journal {
+                            log.share(self.prefs.analytics);
+                            match log.peer_count() {
+                                0 => "Пока доступны только ваши данные".to_owned(),
+                                count => format!("Событий от собеседника · {count}"),
+                            }
+                        } else {
+                            "Сохранение доступно во время звонка".to_owned()
+                        };
+                        limited(ui, rect(x, y + 692., w, 20.), &info, 13., false, DIM);
+                        if label_button(
+                            ui,
+                            rect(x, y + 720., w, 40.),
+                            "Сохранить журнал",
+                            "",
+                            PANEL,
+                            14.,
+                        )
+                        .clicked()
+                            && self.saving.is_none()
+                        {
+                            if let Some(log) = journal {
+                                self.saving = Some(std::thread::spawn(move || {
+                                    let dir = downloads()?;
+                                    save(&dir, &log.export())
+                                }));
+                            } else {
+                                self.message("Сначала войдите в комнату");
+                            }
+                        }
+                    }
                 });
         });
         if let Some((idx, field)) = popup {
@@ -401,4 +449,64 @@ fn default_label() -> &'static str {
     } else {
         "По умолчанию"
     }
+}
+
+#[cfg(windows)]
+fn downloads() -> std::io::Result<std::path::PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath},
+    };
+    let mut path = null_mut();
+    // The shell allocates a terminated wide string even for redirected folders.
+    unsafe {
+        let hr = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, null_mut(), &mut path);
+        if hr < 0 || path.is_null() {
+            CoTaskMemFree(path.cast());
+            return Err(std::io::Error::from_raw_os_error(hr));
+        }
+        let mut len = 0;
+        while *path.add(len) != 0 {
+            len += 1;
+        }
+        let dir = OsString::from_wide(std::slice::from_raw_parts(path, len));
+        CoTaskMemFree(path.cast());
+        Ok(dir.into())
+    }
+}
+#[cfg(not(windows))]
+fn downloads() -> std::io::Result<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+fn save(dir: &std::path::Path, json: &str) -> std::io::Result<()> {
+    use std::{
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut file = std::fs::File::create_new(dir.join(format!("Zvonilka-{stamp}.json")))?;
+    file.write_all(json.as_bytes())?;
+    file.sync_all()
+}
+#[test]
+fn saves_call_json() {
+    assert!(downloads().unwrap().is_absolute());
+    let dir = std::env::temp_dir().join(format!("zvonilka-log-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    save(&dir, "{}").unwrap();
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
