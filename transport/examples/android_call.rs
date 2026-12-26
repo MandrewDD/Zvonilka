@@ -4,9 +4,12 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use zvonilka_net::Internet;
+use zvonilka_net::{Internet, Microphone, SIZE};
 fn main() {
     let path = env::args_os().nth(1).expect("temporary invitation path");
+    let sample = env::args_os().nth(2).map(|path| fs::read(path).unwrap());
+    let mut mic = Microphone::new(true, true).unwrap();
+    let mut pos = 0;
     let host = Internet::start(None, "Windows").unwrap();
     fs::write(&path, &host.link).unwrap();
     host.mute(false);
@@ -28,7 +31,17 @@ fn main() {
                 ((((j / 2) as f32 * (0.22 + (n % 9) as f32 * 0.012)).sin() * 3800.) as i16)
                     .to_le_bytes()[j % 2]
             });
-            source.push(b);
+            if let Some(pcm) = sample.as_ref() {
+                let mut speech = pcm[pos..pos + SIZE].try_into().unwrap();
+                mic.process(&mut speech);
+                source.push(speech);
+                pos += SIZE;
+                if pos + SIZE > pcm.len() {
+                    pos = 0;
+                }
+            } else {
+                source.push(b);
+            }
         }
         if let Some(b) = sink.pop()
             && b.chunks_exact(2)

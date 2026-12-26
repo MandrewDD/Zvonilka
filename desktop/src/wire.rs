@@ -15,6 +15,7 @@ const INVALID: &str = "Нужна локальная ссылка из Rust-ве
 const ERR: &str = "Локальное подключение недоступно";
 
 pub struct Local {
+    codec: zvonilka_net::Codec,
     socket: UdpSocket,
     pub link: String,
     key: DeviceKey,
@@ -92,6 +93,7 @@ impl Local {
             )
         };
         Ok(Self {
+            codec: zvonilka_net::Codec::new().map_err(|_| ERR)?,
             socket,
             owner,
             key,
@@ -173,7 +175,9 @@ impl Local {
                 if let (Some(ch), Some(call)) = (&mut self.channel, &self.call) {
                     let mut out = [0; MAX_PACKET];
                     if let Ok(clear) = ch.receive(call, Instant::now(), &buf[1..], &mut out) {
-                        pcm(clear);
+                        if let Some(frame) = self.codec.decode(clear) {
+                            pcm(&frame);
+                        }
                     }
                 }
             }
@@ -189,10 +193,16 @@ impl Local {
             let _ = self.socket.send_to(&msg, to);
         }
     }
-    pub fn send(&mut self, pcm: &[u8]) {
+    pub fn send(&mut self, pcm: &zvonilka_net::Block) {
+        let mut payload = [0; 512];
+        let Some(n) = self.codec.encode(*pcm, &mut payload) else {
+            return;
+        };
         if let (Some(ch), Some(call), Some((to, _))) = (&mut self.channel, &self.call, self.peer) {
             let mut buf = [0; MAX_PACKET];
-            if let Ok((Path::Direct, bytes)) = ch.send(call, Instant::now(), pcm, &mut buf) {
+            if let Ok((Path::Direct, bytes)) =
+                ch.send(call, Instant::now(), &payload[..n], &mut buf)
+            {
                 let mut out = [0; MAX_PACKET + 1];
                 out[0] = 4;
                 out[1..=bytes.len()].copy_from_slice(bytes);
@@ -273,10 +283,20 @@ fn two_windows() {
     let mut a = false;
     let mut b = false;
     for _ in 0..30 {
-        host.send(&[7; 640]);
-        guest.send(&[5; 640]);
-        guest.update("Гость", false, |p| a |= p == [7; 640]);
-        host.update("Владелец", false, |p| b |= p == [5; 640]);
+        let tone = std::array::from_fn(|i| {
+            ((6000. * ((i / 2) as f32 * 0.08).sin()) as i16).to_le_bytes()[i % 2]
+        });
+        host.send(&tone);
+        guest.send(&tone);
+        let audible = |p: &[u8]| {
+            p.len() == zvonilka_net::SIZE
+                && p.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|b| i16::from_le_bytes(*b).unsigned_abs() > 1000)
+        };
+        guest.update("Гость", false, |p| a |= audible(p));
+        host.update("Владелец", false, |p| b |= audible(p));
         if a && b {
             break;
         }

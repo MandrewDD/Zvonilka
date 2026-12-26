@@ -2,6 +2,8 @@ param([Parameter(Mandatory)]$meta,[Parameter(Mandatory)][string]$notices)
 $ErrorActionPreference='Stop'
 $body = [Text.StringBuilder]::new()
 $seen = @{}
+[void]$body.AppendLine("RNNoise v0.2 · https://github.com/xiph/rnnoise")
+[void]$body.AppendLine([IO.File]::ReadAllText("$PSScriptRoot/artifacts/rnnoise/COPYING"))
 foreach ($p in $meta.packages) {
     if (!$p.source) { continue }
     $dir = Split-Path -Parent $p.manifest_path

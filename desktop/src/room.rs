@@ -36,7 +36,11 @@ impl Member {
         }
     }
     fn signal(&mut self, bytes: &Block) {
-        for (bar, chunk) in self.bars.iter_mut().zip(bytes.as_chunks::<128>().0) {
+        for (bar, chunk) in self
+            .bars
+            .iter_mut()
+            .zip(bytes.chunks_exact(zvonilka_net::SIZE / 5))
+        {
             *bar = chunk
                 .as_chunks::<2>()
                 .0
@@ -318,6 +322,10 @@ impl App {
                 room.talking = false;
                 problem = Some("Микрофон недоступен");
             }
+        }
+        if let Some(mic) = &room.mic {
+            mic.enabled
+                .store(room.talking, std::sync::atomic::Ordering::Release);
         }
         if !connected || room.deaf {
             room.speaker = None;

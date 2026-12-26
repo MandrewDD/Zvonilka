@@ -7,12 +7,13 @@ use jni::{
 };
 use serde_json::json;
 use std::sync::Mutex;
-use zvonilka_net::{AudioIn, AudioOut, Internet, Mode};
+use zvonilka_net::{AudioIn, AudioOut, Internet, Microphone, Mode, SIZE};
 
 struct Room {
     net: Internet,
     mic: AudioIn,
     speaker: AudioOut,
+    processor: Microphone,
 }
 
 static ROOM: Mutex<Option<Room>> = Mutex::new(None);
@@ -53,9 +54,13 @@ pub extern "system" fn Java_org_zvonilka_app_Native_open(
     else {
         return std::ptr::null_mut();
     };
+    let Some(processor) = Microphone::new(true, true) else {
+        return std::ptr::null_mut();
+    };
     let out = string(&env, &net.link);
     if !out.is_null() {
         *room = Some(Room {
+            processor,
             mic: net.input(),
             speaker: net.output(),
             net,
@@ -95,17 +100,34 @@ pub extern "system" fn Java_org_zvonilka_app_Native_mute(_: JNIEnv, _: JClass, m
     }
 }
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_filters(
+    _: JNIEnv,
+    _: JClass,
+    noise: jboolean,
+    gain: jboolean,
+) {
+    if let Ok(mut lock) = ROOM.lock()
+        && let Some(room) = lock.as_mut()
+        && let Some(processor) = Microphone::new(noise != 0, gain != 0)
+    {
+        room.processor = processor;
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_org_zvonilka_app_Native_capture(
     env: JNIEnv,
     _: JClass,
     data: JByteArray,
 ) {
-    let mut block = [0i8; 640];
+    let mut block = [0i8; SIZE];
     if env.get_byte_array_region(&data, 0, &mut block).is_ok()
-        && let Ok(lock) = ROOM.try_lock()
-        && let Some(room) = lock.as_ref()
+        && let Ok(mut lock) = ROOM.try_lock()
+        && let Some(room) = lock.as_mut()
+        && !room.net.is_muted()
     {
-        room.mic.push(block.map(|v| v as u8));
+        let mut block = block.map(|v| v as u8);
+        room.processor.process(&mut block);
+        room.mic.push(block);
     }
 }
 #[unsafe(no_mangle)]

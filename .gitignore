@@ -8,6 +8,7 @@ artifacts/
 *.log
 FodyWeavers.xsd
 engine/target/
+audio/target/
 desktop/target/
 costuraX86/
 costuraX64/

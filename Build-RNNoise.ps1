@@ -1,4 +1,5 @@
 # Build RNNoise v0.2 from the pinned Xiph release, including the default 48 kHz model.
+param([switch] $PrepareOnly)
 $ErrorActionPreference = 'Stop'
 $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -19,6 +20,7 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot extract RNNoise' }
     tar.exe -xf model.tar.gz src/rnnoise_data.c src/rnnoise_data.h
     if ($LASTEXITCODE) { throw 'Cannot extract RNNoise model' }
+    if ($PrepareOnly) { return }
     # MSVC x86 hits C1001 when returning a SIMD register from a conditional expression.
     $vec = 'src/vec_avx.h'
     (Get-Content $vec -Raw).Replace('_mm256_extractf128_ps(X, 1)', 'X.hi').Replace('_mm256_extractf128_ps(X, 0)', 'X.lo') |

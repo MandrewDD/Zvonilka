@@ -132,6 +132,16 @@ public final class MainActivity extends Activity {
         modeLabel.setText("Соединение   ·   "+MODES[mode]+"   ›");
         modeHint.setText(mode==0?"Приоритет у прямой связи":mode==1?"Резервный канал — WebSocket":"Без передачи голоса через серверы");
     }
+    private CheckBox filter(String key,String label){
+        CheckBox box=new CheckBox(this);
+        box.setText(label);
+        box.setChecked(prefs.getBoolean(key,true));
+        box.setOnCheckedChangeListener((button,on)->{
+            prefs.edit().putBoolean(key,on).apply();
+            if(room) CallService.applyFilters(prefs);
+        });
+        return box;
+    }
     private void settings(){
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -161,6 +171,8 @@ public final class MainActivity extends Activity {
         });
         TextView sound=new TextView(this);sound.setText("Звук");sound.setTextColor(FG);
         sound.setTextSize(16);sound.setPadding(0,dp(22),0,dp(4));body.addView(sound);
+        body.addView(filter("noise","Шумоподавление RNNoise"));
+        body.addView(filter("gain","Усиление микрофона"));
         CheckBox speaker=new CheckBox(this);
         speaker.setText("Громкая связь при входе");
         speaker.setChecked(prefs.getBoolean("loud",false));

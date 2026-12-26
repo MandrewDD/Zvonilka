@@ -101,9 +101,14 @@ public final class CallService extends Service {
         loud = enabled;
     }
 
+    static void applyFilters(SharedPreferences prefs) {
+        Native.filters(prefs.getBoolean("noise",true),prefs.getBoolean("gain",true));
+    }
+
     void setMuted(boolean value) {
         if (value == muted) return;
         muted = value;
+        if (!value) applyFilters(getSharedPreferences("voice",MODE_PRIVATE));
         Native.mute(value);
         if (!value && (recorder == null || !recorder.isAlive())) {
             recorder = new Thread(this::capture, "voice-in");
@@ -115,11 +120,11 @@ public final class CallService extends Service {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
         AudioRecord mic = null;
         try {
-            int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(2560, min));
+            int min = AudioRecord.getMinBufferSize(Native.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, Native.RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(Native.FRAME_BYTES * 4, min));
             mic.startRecording();
-            byte[] frame = new byte[640];
+            byte[] frame = new byte[Native.FRAME_BYTES];
             int pos = 0;
             while (running && !muted) {
                 int n = mic.read(frame, pos, frame.length - pos, AudioRecord.READ_BLOCKING);
@@ -148,21 +153,21 @@ public final class CallService extends Service {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
         AudioTrack sink = null;
         try {
-            int min = AudioTrack.getMinBufferSize(16000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int min = AudioTrack.getMinBufferSize(Native.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
             sink = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(Native.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(Math.max(2560, min)).build();
-            byte[] frame = new byte[640];
+                .setBufferSizeInBytes(Math.max(Native.FRAME_BYTES * 4, min)).build();
+            byte[] frame = new byte[Native.FRAME_BYTES];
             sink.play();
             while (running) {
                 if (!Native.play(frame)) { SystemClock.sleep(5); continue; }
                 if (!listening) continue;
                 int gain = volume;
                 if (gain != 100) {
-                    for (int j=0; j<640; j+=2) {
+                    for (int j=0; j<frame.length; j+=2) {
                         int v = (frame[j]&255) | (frame[j+1]<<8);
                         v = Math.min(32767, Math.max(-32768, v * gain / 100));
                         frame[j] = (byte)v;
@@ -170,8 +175,8 @@ public final class CallService extends Service {
                     }
                 }
                 int pos=0;
-                while (running && pos<640) {
-                    int n=sink.write(frame,pos,640-pos,AudioTrack.WRITE_BLOCKING);
+                while (running && pos<frame.length) {
+                    int n=sink.write(frame,pos,frame.length-pos,AudioTrack.WRITE_BLOCKING);
                     if (n<=0) throw new IllegalStateException();
                     pos+=n;
                 }

@@ -4922,6 +4922,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zvonilka-audio"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "zvonilka-core"
 version = "0.1.0"
 dependencies = [
@@ -4932,7 +4939,7 @@ dependencies = [
 
 [[package]]
 name = "zvonilka-desktop"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4965,5 +4972,6 @@ dependencies = [
  "webpki-roots 1.0.12",
  "webrtc-ice",
  "webrtc-util",
+ "zvonilka-audio",
  "zvonilka-core",
 ]

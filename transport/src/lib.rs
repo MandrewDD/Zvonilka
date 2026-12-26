@@ -24,7 +24,8 @@ use zvonilka_core::{Call, DeviceKey, Path, Peer, SessionId};
 const PREFIX: &str = "zvonilka://join/zv4_";
 const INVALID: &str = "Нужна ссылка из интернет-версии Rust";
 const ERR: &str = "Не удалось запустить соединение";
-pub type Block = [u8; 640];
+pub use media::Codec;
+pub use zvonilka_audio::{Block, Microphone, RATE, SAMPLES, SIZE};
 /// Applies to voice only. Encrypted signalling still uses the rendezvous service.
 #[derive(
     Clone,

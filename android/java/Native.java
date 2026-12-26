@@ -2,6 +2,8 @@ package org.zvonilka.app;
 
 final class Native {
     static { System.loadLibrary("zvonilka_android"); }
+    static final int RATE = 48000, FRAME_BYTES = RATE / 50 * 2;
+    static native void filters(boolean noise, boolean gain);
     static native String open(String link, String name, int mode);
     static native String state();
     static native void mute(boolean muted);

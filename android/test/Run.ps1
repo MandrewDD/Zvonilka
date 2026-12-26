@@ -6,8 +6,15 @@ $build="$env:ANDROID_HOME\build-tools\36.0.0"
 $jar="$env:ANDROID_HOME\platforms\android-35\android.jar"
 $tmp=Join-Path $PSScriptRoot "../../artifacts/android/test-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force "$tmp\classes","$tmp\dex" |Out-Null
+New-Item -ItemType Directory -Path "$tmp/assets" |Out-Null
+Add-Type -AssemblyName System.Speech
+$s=New-Object System.Speech.Synthesis.SpeechSynthesizer
+$f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono)
+$out=[IO.File]::Create("$tmp/assets/test.pcm")
+try{$s.SetOutputToAudioStream($out,$f);$s.Speak("This is a microphone test for a quiet conversation over the internet. Check the beginning and the end of each word. One two three four five.")}
+finally{$s.Dispose();$out.Dispose()}
 if (!$SkipInstall) {
-    & "$build\aapt2.exe" link -o "$tmp\test.apk" -I $jar --manifest android/test/AndroidManifest.xml
+    & "$build\aapt2.exe" link -A "$tmp/assets" -o "$tmp\test.apk" -I $jar --manifest android/test/AndroidManifest.xml
     if($LASTEXITCODE){throw 'manifest'}
     & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath "$jar;$build\core-lambda-stubs.jar" -d "$tmp\classes" android/java/Native.java android/test/AudioProbe.java
     if($LASTEXITCODE){throw 'compile test'}
@@ -22,7 +29,7 @@ if (!$SkipInstall) {
     if($LASTEXITCODE){throw 'install test'}
 }
 $exe="$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\examples\android_call.exe"
-$p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"
+$p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""","""$tmp\assets\test.pcm""" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"
 try {
     for ($i=0; $i -lt 50 -and !(Test-Path "$tmp\invite"); $i++){Start-Sleep -Milliseconds 100}
     $invite=[IO.File]::ReadAllText("$tmp\invite")

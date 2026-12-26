@@ -152,13 +152,53 @@ fn link_is_private() {
     assert!(Endpoint::new(Some("zvonilka://join/zv3_"), "", Policy::default()).is_err());
 }
 #[test]
+fn opus_preserves_upper_band() {
+    // A 10 kHz tone used to alias to 6 kHz in the 16 kHz pipeline.
+    let mut codec = media::Codec::new().unwrap();
+    let mut high = 0.;
+    let mut alias = 0.;
+    let mut received = 0;
+    for t in 0..60 {
+        let tone = |i: usize, f: f64| std::f64::consts::TAU * f * i as f64 / RATE as f64;
+        let frame = std::array::from_fn(|i| {
+            let x = 5000. * tone(i / 2, 10000.).sin()
+                + 4000. * tone(i / 2, 200. + 50. * (t % 4) as f64).sin();
+            (x as i16).to_le_bytes()[i % 2]
+        });
+        let mut packet = [0; 512];
+        let n = codec.encode(frame, &mut packet).unwrap();
+        let decoded = codec.decode(&packet[..n]).unwrap();
+        if t < 20 {
+            continue;
+        }
+        let magnitude = |f| {
+            let (mut a, mut b) = (0., 0.);
+            for (i, bytes) in decoded.as_chunks::<2>().0.iter().enumerate() {
+                let x = i16::from_le_bytes(*bytes) as f64;
+                let (sin, cos) = tone(i, f).sin_cos();
+                a += x * sin;
+                b += x * cos;
+            }
+            a.hypot(b) * 2. / SAMPLES as f64
+        };
+        high += magnitude(10000.);
+        alias += magnitude(6000.);
+        received += 1;
+    }
+    assert!(
+        high > 1000. * received as f64 && high > alias * 10.,
+        "10 kHz {high}, 6 kHz {alias}"
+    );
+}
+
+#[test]
 fn silence() {
     let mut c = media::Codec::new().unwrap();
     let mut out = [0; 512];
     for _ in 0..20 {
-        c.encode([0; 640], &mut out);
+        c.encode([0; SIZE], &mut out);
     }
-    assert!(c.encode([0; 640], &mut out).is_none());
+    assert!(c.encode([0; SIZE], &mut out).is_none());
 }
 
 #[test]
@@ -180,8 +220,8 @@ fn one_guest_disables_turn_for_both() {
         guest.mute(false);
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(if mode == Mode::DirectOnly { 9 } else { 4 }) {
-            host.input().push([66; 640]);
-            guest.input().push([66; 640]);
+            host.input().push([66; SIZE]);
+            guest.input().push([66; SIZE]);
             for client in [&host, &guest] {
                 let s = client.status();
                 if s.remote.is_some() {

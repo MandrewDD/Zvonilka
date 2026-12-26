@@ -10,20 +10,20 @@ pub struct Codec {
 }
 impl Codec {
     pub fn new() -> Fallible<Self> {
-        let mut encoder = Encoder::new(16000, Channels::Mono, Application::Voip)?;
-        encoder.set_bitrate(Bitrate::Bits(24000))?;
+        let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
+        encoder.set_bitrate(Bitrate::Bits(40_000))?;
         encoder.set_dtx(true)?;
         encoder.set_complexity(5)?;
         Ok(Self {
             encoder,
-            decoder: Decoder::new(16000, Channels::Mono)?,
+            decoder: Decoder::new(RATE, Channels::Mono)?,
             seq: 0,
             last: 0,
             quiet: 0,
         })
     }
     pub fn encode(&mut self, b: Block, out: &mut [u8; 512]) -> Option<usize> {
-        let samples: [i16; 320] =
+        let samples: [i16; SAMPLES] =
             std::array::from_fn(|i| i16::from_le_bytes([b[2 * i], b[2 * i + 1]]));
         if samples.iter().all(|x| x.unsigned_abs() < 40) {
             self.quiet = self.quiet.saturating_add(1)
@@ -49,8 +49,8 @@ impl Codec {
         if seq <= self.last {
             return None;
         }
-        let mut samples = [0i16; 320];
-        if self.decoder.decode(&b[4..], &mut samples, false).ok()? != 320 {
+        let mut samples = [0i16; SAMPLES];
+        if self.decoder.decode(&b[4..], &mut samples, false).ok()? != SAMPLES {
             return None;
         }
         self.last = seq;

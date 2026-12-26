@@ -7,16 +7,14 @@ use cpal::{
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{
     Arc,
-    atomic::{AtomicI32, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
 };
-use zvonilka_net::{AudioIn, AudioOut};
-
-const RATE: u32 = 16_000;
-pub const SIZE: usize = 640;
-pub type Block = [u8; SIZE];
+pub use zvonilka_net::Block;
+use zvonilka_net::{AudioIn, AudioOut, Microphone, RATE, SIZE};
 
 pub struct Capture {
     pub frames: Receiver<Block>,
+    pub enabled: Arc<AtomicBool>,
     _stream: Stream,
 }
 pub struct Playback {
@@ -30,15 +28,23 @@ impl Capture {
         let dev = device(true, name)?;
         let cfg = dev.default_input_config().ok()?;
         let (tx, rx) = sync_channel(4);
+        let enabled = Arc::new(AtomicBool::new(false));
         let stream = match cfg.sample_format() {
-            SampleFormat::F32 => record::<f32>(&dev, &cfg.config(), tx, filters, gain, net),
-            SampleFormat::I16 => record::<i16>(&dev, &cfg.config(), tx, filters, gain, net),
-            SampleFormat::U16 => record::<u16>(&dev, &cfg.config(), tx, filters, gain, net),
+            SampleFormat::F32 => {
+                record::<f32>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
+            }
+            SampleFormat::I16 => {
+                record::<i16>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
+            }
+            SampleFormat::U16 => {
+                record::<u16>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
+            }
             _ => None,
         }?;
         stream.play().ok()?;
         Some(Self {
             frames: rx,
+            enabled,
             _stream: stream,
         })
     }
@@ -50,35 +56,43 @@ fn record<T: SizedSample>(
     filters: bool,
     gain: bool,
     net: Option<AudioIn>,
+    enabled: Arc<AtomicBool>,
 ) -> Option<Stream>
 where
     f32: FromSample<T>,
 {
     let (rate, channels) = (c.sample_rate.0, c.channels as usize);
     let mut data = [0; SIZE];
-    let (mut off, mut phase, mut last, mut hp, mut peak) = (0usize, 0u32, 0f32, 0f32, 0f32);
+    let mut processor = Microphone::new(filters, gain)?;
+    let (mut off, mut phase, mut last) = (0usize, 0u32, 0f32);
+    let mut active = false;
     d.build_input_stream(
         c,
         move |samples: &[T], _| {
+            // Keep push-to-talk warm without feeding private audio into RNNoise's lookahead.
+            if !enabled.load(Ordering::Acquire) {
+                if active {
+                    active = false;
+                    data.fill(0);
+                    processor.process(&mut data);
+                    off = 0;
+                    last = 0.;
+                    phase = 0;
+                }
+                return;
+            }
+            active = true;
             for frame in samples.chunks_exact(channels) {
                 let input =
                     frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
                 phase += RATE;
                 while phase >= rate {
                     phase -= rate;
-                    hp = 0.97 * (hp + input - last);
-                    last = input;
-                    let mut val = if filters { hp } else { input };
-                    peak = val.abs().max(peak * 0.999);
-                    if filters {
-                        val *= (peak / 0.01).min(1.);
-                    }
-                    if gain {
-                        val *= 1.7;
-                    }
+                    let val = input + (last - input) * (phase as f32 / RATE as f32);
                     data[off..off + 2].copy_from_slice(&((val * 32767.) as i16).to_le_bytes());
                     off += 2;
                     if off == SIZE {
+                        processor.process(&mut data);
                         if let Some(input) = &net {
                             input.push(data);
                         }
@@ -86,6 +100,7 @@ where
                         off = 0;
                     }
                 }
+                last = input;
             }
         },
         |_| {},

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+zvonilka-audio = { path = "../audio" }
 zvonilka-core = { path = "../engine" }
 base64 = "0.22"
 sha2 = "0.10"

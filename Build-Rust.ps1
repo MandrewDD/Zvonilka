@@ -5,6 +5,7 @@ $target = 'x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
 $manifest = Join-Path $PSScriptRoot 'desktop/Cargo.toml'
 if (!$SkipBuild) {
+    & "$PSScriptRoot/Build-RNNoise.ps1" -PrepareOnly
     cargo build --release --locked --target $target --manifest-path $manifest
     if ($LASTEXITCODE) { throw 'Rust build failed' }
 }

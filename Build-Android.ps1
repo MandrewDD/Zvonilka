@@ -1,7 +1,10 @@
 param([switch] $SkipNative)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
-if (!$SkipNative) { & "$PSScriptRoot/android/NativeBuild.ps1" }
+if (!$SkipNative) {
+    & "$PSScriptRoot/Build-RNNoise.ps1" -PrepareOnly
+    & "$PSScriptRoot/android/NativeBuild.ps1"
+}
 $meta=cargo metadata --locked --format-version 1 --manifest-path android/Cargo.toml --filter-platform aarch64-linux-android | ConvertFrom-Json
 if ($LASTEXITCODE){throw 'metadata'}
 $version=($meta.packages|Where-Object name -eq 'zvonilka-android').version
