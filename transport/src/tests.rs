@@ -15,7 +15,7 @@ fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool)
     let start = Instant::now();
     let mut step = 0;
     let mut n = 0;
-    while start.elapsed() < Duration::from_secs(24) {
+    while start.elapsed() < Duration::from_secs(42) {
         n += 1;
         let s = [host.status(), guest.status()];
         for i in 0..2 {
@@ -53,6 +53,25 @@ fn check_pair(host_policy: Policy, policy: Policy, wanted: &[Path], https: bool)
             }
         }
         if played.iter().all(|x| *x >= 25) {
+            if step > 0
+                && wanted[step] == Path::Direct
+                && (host_policy.retry_after.is_some() || host_policy.lose_direct)
+            {
+                for state in &s {
+                    assert_eq!(state.rounds, state.peer_round);
+                    assert!(state.rounds >= 2);
+                    assert!(state.candidates[1] > 0);
+                    if host_policy.drop_round == 2 {
+                        assert_eq!(state.rounds, 3);
+                    }
+                }
+                if host_policy.drop_round == 2 {
+                    assert_eq!(s[1].round_source, "собеседник");
+                }
+                if policy.block_ws && policy.retry_after != host_policy.retry_after {
+                    assert_eq!(s[0].round_source, "собеседник");
+                }
+            }
             println!(
                 "{}ms decoded audio frames {:?}",
                 start.elapsed().as_millis(),
@@ -297,5 +316,68 @@ fn https_break_after_ready() {
         },
         &[Path::Direct],
         true,
+    );
+}
+
+#[test]
+#[ignore]
+fn recovery_guest_starts_after_idle_https_over_turn_tls() {
+    // Let HTTPS enter its ten-second idle polling interval while speech continues.
+    let p = Policy {
+        tls_only: true,
+        direct_delay: Duration::from_secs(60),
+        retry_after: Some(Duration::from_secs(55)),
+        ..Default::default()
+    };
+    check_pair(
+        p,
+        Policy {
+            block_ws: true,
+            retry_after: Some(Duration::from_secs(18)),
+            ..p
+        },
+        &[Path::Turn, Path::Direct],
+        true,
+    );
+}
+
+#[test]
+#[ignore]
+fn recovery_guest_catches_up_after_missing_round_two() {
+    let p = Policy {
+        direct_delay: Duration::from_secs(60),
+        no_turn: true,
+        ..Default::default()
+    };
+    check_pair(
+        Policy {
+            drop_round: 2,
+            retry_after: Some(Duration::from_secs(4)),
+            ..p
+        },
+        Policy {
+            retry_after: Some(Duration::from_secs(55)),
+            ..p
+        },
+        &[Path::WebSocket, Path::Direct],
+        false,
+    );
+}
+
+#[test]
+#[ignore]
+fn recovery_after_active_direct_loss() {
+    let p = Policy {
+        no_turn: true,
+        ..Default::default()
+    };
+    check_pair(
+        Policy {
+            lose_direct: true,
+            ..p
+        },
+        p,
+        &[Path::Direct, Path::WebSocket, Path::Direct],
+        false,
     );
 }

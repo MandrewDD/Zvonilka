@@ -3,6 +3,7 @@
 mod https;
 mod ice;
 mod media;
+mod recovery;
 mod relay;
 mod session;
 #[cfg(test)]
@@ -69,6 +70,10 @@ pub struct Status {
     pub retries: u32,
     pub candidates: [u32; 2],
     pub rounds: u32,
+    pub peer_round: u32,
+    pub confirmed_candidates: u32,
+    pub round_source: &'static str,
+    pub direct_losses: u32,
     pub reflexive: [u32; 2],
     pub turn: &'static str,
     pub direct: &'static str,
@@ -86,7 +91,7 @@ impl Status {
     }
     pub fn report(&self) -> String {
         format!(
-            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nICE — инициатор {}, последняя попытка собеседника {}, подтверждено адресов {}, потерь прямой связи {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
             self.mode.label(),
             self.signal,
             if self.last_error.is_empty() {
@@ -101,6 +106,10 @@ impl Status {
             self.candidates[1],
             self.reflexive[0],
             self.reflexive[1],
+            self.round_source,
+            self.peer_round,
+            self.confirmed_candidates,
+            self.direct_losses,
             self.turn,
             self.sent,
             self.received,
@@ -114,6 +123,10 @@ struct Policy {
     mode: Mode,
     #[cfg(test)]
     block_ws: bool,
+    #[cfg(test)]
+    drop_round: u32,
+    #[cfg(test)]
+    lose_direct: bool,
     #[cfg(test)]
     break_hello: bool,
     no_direct: bool,
