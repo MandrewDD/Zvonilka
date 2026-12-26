@@ -80,6 +80,52 @@ internal static class GroupTest
         }
     }
 
+    internal static async Task IceRetry()
+    {
+        using var limit = new CancellationTokenSource(45000);
+        var token = limit.Token;
+        using var host = new Conference("Creator", true) { TestIceListener = true, TestIceDelayMs = 3900 };
+        using var guest = new Conference("Guest", false) { FirstCheckMs = 30000 };
+        var serving = host.Run(null, true, token, IPAddress.Loopback, 0);
+        Task joining = Task.CompletedTask;
+        try
+        {
+            await Until(() => host.Invite != null && host.Waiting > 0, "host standby", token);
+            var offer = new Offer(host.Invite!.Tcp, Array.Empty<IPAddress>(), Array.Empty<IPEndPoint>());
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            joining = Task.Run(() => guest.Run(offer, true, token, skipTcp: true));
+            using var codec = Silence.CreateEncoder();
+            var pcm = Enumerable.Range(0, 960).Select(i => (short)(5200 * Math.Sin(i * .11))).ToArray();
+            var buf = new byte[400];
+            for (int round = 0; round < 3; round++)
+            {
+                if (round > 0) guest.DisconnectForTest();
+                await Until(() => guest.Reconnects == round && guest.Connected && guest.Status == "",
+                    "room entry " + round, token);
+                if (guest.Route != IceRoute.Protocol || guest.PathChanges != 0)
+                    throw new Exception($"Expected primary ICE on entry {round}, got {guest.Route}");
+                if (round == 0 && clock.ElapsedMilliseconds <= 4200) throw new Exception("Slow exchange not exercised");
+                int a = host.Received, b = guest.Received;
+                guest.SetMuted(false);
+                host.SetMuted(false);
+                for (int i = 0; i < 25; i++)
+                {
+                    int length = codec.Encode(pcm, 960, buf, buf.Length);
+                    guest.SendAudio(buf, length);
+                    host.SendAudio(buf, length);
+                    await Task.Delay(20, token);
+                }
+                await Until(() => host.Received >= a + 20 && guest.Received >= b + 20,
+                    "two-way ICE audio " + round, token);
+            }
+        }
+        finally
+        {
+            limit.Cancel();
+            await Task.WhenAny(Task.WhenAll(serving, joining), Task.Delay(3000));
+        }
+    }
+
     internal static async Task IceRoom()
     {
         using var limit = new CancellationTokenSource(40000);
@@ -129,6 +175,15 @@ internal static class GroupTest
             await Verify();
             if (second.Reconnects != 0 || first.Reconnects != 0) throw new Exception("reconnect");
             Console.Error.WriteLine("OK ICE recovered to " + original + " without rejoin");
+            // Losing the WebSocket itself must start a fresh direct race.
+            // With TURN enabled either transport could legitimately win.
+            if (TurnRoute.Enabled) return;
+            second.TestStartViaCloud = false;
+            second.FirstCheckMs = 30000;
+            second.DisconnectForTest();
+            await Until(() => second.Reconnects == 1 && second.Connected && second.Status == "" &&
+                second.Route == IceRoute.Protocol, "primary ICE after WebSocket disconnect", token);
+            await Verify();
         }
         finally
         {

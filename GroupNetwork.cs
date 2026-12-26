@@ -251,14 +251,19 @@ internal static class GroupNetwork
         async Task Handle(Relay pair)
         {
             using (pair)
-            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                limit.CancelAfter(ice ? 6500 : 22000);
                 try
                 {
+                    if (ice)
+                    {
+                        accept(await IceRoute.Negotiate(pair, offer, true, token,
+                            Interlocked.Exchange(ref call.TestIceDelayMs, 0)));
+                        return;
+                    }
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    limit.CancelAfter(22000);
                     Action<IPEndPoint>? probe = hub == null ? null : hub.Probe;
-                    if (ice) accept(await IceRoute.Negotiate(pair, offer, true, limit.Token));
-                    else if (turn) accept(await TurnRoute.Negotiate(pair, offer, true, false, limit.Token));
+                    if (turn) accept(await TurnRoute.Negotiate(pair, offer, true, false, limit.Token));
                     else accept(await pair.Listen(offer, null, limit.Token, probe));
                 }
                 catch (Exception ex) { if (ice) NetworkLog.Add("ice host " + NetworkLog.Error(ex)); }

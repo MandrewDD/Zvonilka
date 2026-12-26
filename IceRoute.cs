@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -9,60 +10,88 @@ namespace Zvonilka;
 internal static class IceRoute
 {
     internal const string Protocol = "ICE UDP · DTLS";
+    private const int ExchangeMs = 6500, ChecksMs = 4500, HandshakeMs = 4000;
+    internal const int RetryLimitMs = ExchangeMs + ChecksMs + HandshakeMs + 1000;
 
     internal static async Task<IVoiceLink> Connect(Offer offer, CancellationToken token)
     {
         await Task.Delay(120, token);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(4200);
-        try
+        Relay? pair = null;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
-            using var pair = await Relay.Open(offer, false, timeout.Token, group: true, ice: true)
-                ?? throw new IOException();
-            await pair.WaitPair(false, timeout.Token);
-            return await Negotiate(pair, offer, false, timeout.Token);
+            timeout.CancelAfter(4200);
+            try
+            {
+                pair = await Relay.Open(offer, false, timeout.Token, group: true, ice: true)
+                    ?? throw new IOException();
+                await pair.WaitPair(false, timeout.Token);
+            }
+            catch (Exception ex)
+            {
+                pair?.Dispose();
+                NetworkLog.Add("ice guest " + (token.IsCancellationRequested ? "cancelled" :
+                    timeout.IsCancellationRequested ? "timeout" : NetworkLog.Error(ex)) + " stage=pair");
+                throw;
+            }
         }
-        catch (Exception ex)
-        {
-            NetworkLog.Add("ice guest " + (token.IsCancellationRequested ? "cancelled" :
-                timeout.IsCancellationRequested ? "timeout" : NetworkLog.Error(ex)));
-            throw;
-        }
+        using (pair) return await Negotiate(pair, offer, false, token);
     }
 
     // Exchange candidate lists over a short-lived, separately authenticated
     // signalling channel. The chosen pair then gets its own DTLS session.
-    internal static Task<IVoiceLink> Negotiate(Relay pair, Offer offer, bool host, CancellationToken token)
-        => Establish(offer, host, token, async ice =>
+    internal static Task<IVoiceLink> Negotiate(Relay pair, Offer offer, bool host, CancellationToken token,
+        int testDelayMs = 0)
+        => Establish(offer, host, token, async (ice, exchange) =>
         {
-            using var signalling = await pair.Secure(offer, host, token);
-            using var abort = token.Register(pair.Close);
+            using var signalling = await pair.Secure(offer, host, exchange);
+            using var abort = exchange.Register(pair.Close);
+            if (testDelayMs > 0) await Task.Delay(testDelayMs, exchange);
             void Receive() => ice.SetRemote(Encoding.ASCII.GetString(PeerPipe.ReadOne(signalling)));
             if (host) Receive();
-            var description = await ice.Gather(token);
+            var description = await ice.Gather(exchange);
             PeerPipe.SendOne(signalling, Encoding.ASCII.GetBytes(description));
             if (!host) Receive();
         });
 
     internal static async Task<IVoiceLink> Establish(Offer offer, bool host, CancellationToken token,
-        Func<IceTransport, Task> exchange)
+        Func<IceTransport, CancellationToken, Task> exchange)
     {
         var ice = new IceTransport();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var clock = Stopwatch.StartNew();
+        string side = host ? "host" : "guest", stage = "exchange";
+        void Begin(string name, int budget)
+        {
+            limit.Token.ThrowIfCancellationRequested();
+            stage = name;
+            clock.Restart();
+            limit.CancelAfter(budget);
+            NetworkLog.Add($"ice {side} stage={stage} budget={budget}ms");
+        }
         try
         {
-            using var stop = token.Register(ice.Interrupt);
-            await exchange(ice);
-            await ice.WaitPair(token);
-            var link = await Task.Run(() => new UdpLink(ice, host, offer, Protocol), token);
-            token.ThrowIfCancellationRequested();
+            // Slow signalling must not consume the time for UDP checks or DTLS.
+            // The outer route race can still stop all three phases immediately.
+            Begin("exchange", ExchangeMs);
+            await exchange(ice, limit.Token);
+            Begin("checks", ChecksMs);
+            await ice.WaitPair(limit.Token);
+            Begin("dtls", HandshakeMs);
+            UdpLink link;
+            using (limit.Token.Register(ice.Interrupt))
+                link = await Task.Run(() => new UdpLink(ice, host, offer, Protocol), limit.Token);
+            limit.Token.ThrowIfCancellationRequested();
             NetworkLog.Add("ice DTLS ready");
             return link;
         }
-        catch
+        catch (Exception ex)
         {
+            string reason = token.IsCancellationRequested ? "cancelled" :
+                limit.IsCancellationRequested ? "timeout" : NetworkLog.Error(ex);
+            NetworkLog.Add($"ice {side} {reason} stage={stage} elapsed={clock.ElapsedMilliseconds}ms");
             // Destroy can join a native DNS worker. Don't block a faster path
             // while cancelling the losing ICE attempt.
-            if (token.IsCancellationRequested) _ = Task.Run(ice.Close);
+            if (limit.IsCancellationRequested) _ = Task.Run(ice.Close);
             else ice.Close();
             throw;
         }
@@ -98,10 +127,10 @@ internal sealed partial class PeerPipe
         PendingIce = attempt;
         try
         {
-            using var cancel = token.Register(() => attempt.Reply.TrySetCanceled());
-            return await IceRoute.Establish(offer, false, token, async ice =>
+            return await IceRoute.Establish(offer, false, token, async (ice, exchange) =>
             {
-                SignalIce(attempt.Id, await ice.Gather(token));
+                using var cancel = exchange.Register(() => attempt.Reply.TrySetCanceled());
+                SignalIce(attempt.Id, await ice.Gather(exchange));
                 ice.SetRemote(await attempt.Reply.Task);
             });
         }
@@ -128,12 +157,10 @@ internal sealed partial class Conference
         {
             try
             {
-                using var limit = CancellationTokenSource.CreateLinkedTokenSource(source.End);
-                limit.CancelAfter(8500);
-                using var link = await IceRoute.Establish(offer, true, limit.Token, async ice =>
+                using var link = await IceRoute.Establish(offer, true, source.End, async (ice, exchange) =>
                 {
                     ice.SetRemote(text);
-                    source.SignalIce(id, await ice.Gather(limit.Token));
+                    source.SignalIce(id, await ice.Gather(exchange));
                 });
                 using var abort = source.End.Register(link.Abort);
                 var hello = PeerPipe.ReadOne(link);

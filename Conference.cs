@@ -312,16 +312,19 @@ internal sealed partial class Conference : IDisposable
             Invite = offer;
             var offline = Stopwatch.StartNew();
             int failures = 0;
-            bool preferTls = false, skipTurn = false;
+            bool preferTls = false, skipTurn = false, skipDirectOnce = false;
             while (!token.IsCancellationRequested && !Ended)
             {
                 try
                 {
-                    // A route can complete TLS but fail during the room greeting.
-                    // Periodically bypass direct routes to avoid picking it forever.
+                    // Only a failed greeting over a direct link warrants one
+                    // cloud-only attempt. An established call always retries ICE.
+                    bool cloudOnly = relayOnly || TestStartViaCloud || skipDirectOnce;
+                    skipDirectOnce = false;
                     using var link = await GroupNetwork.Connect(offer, online, token, port, skipTcp,
-                        relayOnly || TestStartViaCloud || (online && failures % 3 == 1), testing, preferTls, skipTurn);
+                        cloudOnly, testing, preferTls, skipTurn);
                     if (token.IsCancellationRequested) return;
+                    skipDirectOnce = online && !PeerPipe.IsCloud(link.Protocol);
                     using var abort = token.Register(link.Abort);
                     byte[] challenge = Guid.NewGuid().ToByteArray();
                     var hello = new[] { Hello }.Concat(Me.Id.ToByteArray()).Concat(challenge)
@@ -330,6 +333,7 @@ internal sealed partial class Conference : IDisposable
                     var proof = PeerPipe.ReadOne(link);
                     if (proof[0] == Full) { Status = "Комната заполнена. Максимум 6 участников."; Ended = true; return; }
                     Verify(offer, challenge, proof);
+                    skipDirectOnce = false;
                     using var pipe = new PeerPipe(link, Me);
                     links = new[] { pipe };
                     Connected = true;
@@ -352,7 +356,7 @@ internal sealed partial class Conference : IDisposable
                         skipTurn = Route.StartsWith("TURN TLS", StringComparison.Ordinal);
                         failures = 0;
                     }
-                    else { skipTurn = false; preferTls = false; }
+                    else { skipTurn = false; preferTls = false; failures++; }
                     Connected = false;
                     links = Array.Empty<PeerPipe>();
                     if (offline.Elapsed.TotalSeconds > 55)
@@ -361,8 +365,7 @@ internal sealed partial class Conference : IDisposable
                         Ended = true; return;
                     }
                     Status = Reconnects == 0 ? "Подключение…" : "Восстанавливаем связь…";
-                    failures++;
-                    await Task.Delay(Math.Min(4000, failures * 650), token);
+                    await Task.Delay(Math.Min(4000, Math.Max(1, failures) * 650), token);
                 }
                 finally { Connected = false; links = Array.Empty<PeerPipe>(); }
             }

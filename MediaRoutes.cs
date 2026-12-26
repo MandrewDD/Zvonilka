@@ -44,8 +44,9 @@ internal sealed partial class PeerPipe
     internal CancellationToken End => lifetime.Token;
     internal readonly Guid Session = Guid.NewGuid();
     internal readonly TaskCompletionSource<Guid> RemoteSession = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal bool Cloud => link.Protocol.StartsWith("TURN ", StringComparison.Ordinal) ||
-        link.Protocol.StartsWith("Cloudflare", StringComparison.Ordinal);
+    internal static bool IsCloud(string protocol) => protocol.StartsWith("TURN ", StringComparison.Ordinal) ||
+        protocol.StartsWith("Cloudflare", StringComparison.Ordinal);
+    internal bool Cloud => IsCloud(link.Protocol);
     internal volatile bool CanHelp;
     internal volatile PeerPipe? ActivePath;
     internal RouteInfo? Through;
@@ -75,6 +76,7 @@ internal sealed partial class Conference
     internal int PathChanges;
     internal bool TestStartViaCloud;
     internal bool TestIceListener;
+    internal int TestIceDelayMs;
 
     // An optional suffix keeps the original room roster readable by 0.5.3.
     private void WriteRoutes(BinaryWriter w, PeerPipe[] peers)
@@ -137,7 +139,7 @@ internal sealed partial class Conference
                     try
                     {
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        timeout.CancelAfter(7500);
+                        timeout.CancelAfter(IceRoute.RetryLimitMs);
                         var candidate = await GroupNetwork.Connect(offer, true, timeout.Token, port, skipTcp,
                             localTest: localTest, directProbe: ep => primary.Post(AddressMessage(ProbeAddress, Guid.Empty, ep)),
                             control: primary);

@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <Version>0.5.5</Version>
+    <Version>0.5.6</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Prefer32Bit>false</Prefer32Bit>

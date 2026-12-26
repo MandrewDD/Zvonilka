@@ -13,7 +13,7 @@ public partial class App : Application
         System.Threading.ThreadPool.GetMinThreads(out int workers, out int io);
         System.Threading.ThreadPool.SetMinThreads(Math.Max(workers, 16), io);
         if (e.Args.Length == 1 && e.Args[0] is "--ice-test" or "--ice-room-test" or "--ice-turn-test" or "--ice-fallback-test"
-            or "--network-test" or "--self-test" or "--relay-test" or "--group-test" or "--group-live-test"
+            or "--ice-retry-test" or "--network-test" or "--self-test" or "--relay-test" or "--group-test" or "--group-live-test"
             or "--group-turn-test" or "--group-turn-tls-test" or "--group-fallback-test" or "--routes-test" or "--routes-turn-test")
         {
             NetworkLog.Start(e.Args[0]);
@@ -26,6 +26,8 @@ public partial class App : Application
                 }
                 else if (e.Args[0] == "--ice-test")
                     System.Threading.Tasks.Task.Run(GroupTest.Ice).GetAwaiter().GetResult();
+                else if (e.Args[0] == "--ice-retry-test")
+                    System.Threading.Tasks.Task.Run(GroupTest.IceRetry).GetAwaiter().GetResult();
                 else if (e.Args[0] == "--ice-fallback-test")
                     System.Threading.Tasks.Task.Run(GroupTest.IceFallback).GetAwaiter().GetResult();
                 else if (e.Args[0] is "--ice-room-test" or "--ice-turn-test")
