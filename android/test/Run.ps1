@@ -1,4 +1,4 @@
-param([ValidateSet(0,1,2)][int]$Mode = 0,[switch]$SkipInstall)
+param([ValidateSet(0,1,2)][int]$Mode = 0,[switch]$SkipInstall,[ValidateSet(2,3)][int]$Count=2)
 $ErrorActionPreference='Stop'
 if ($env:ANDROID_SERIAL -notmatch '^emulator-[0-9]+$') { throw 'Select a test emulator first' }
 Set-Location "$PSScriptRoot/../.."
@@ -29,12 +29,12 @@ if (!$SkipInstall) {
     if($LASTEXITCODE){throw 'install test'}
 }
 $exe="$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\examples\android_call.exe"
-$p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""","""$tmp\assets\test.pcm""" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"
+$p=Start-Process -PassThru -WindowStyle Hidden -FilePath $exe -ArgumentList """$tmp\invite""","""$tmp\assets\test.pcm""","$Count" -RedirectStandardOutput "$tmp\metrics.log" -RedirectStandardError "$tmp\errors.log"
 try {
     for ($i=0; $i -lt 50 -and !(Test-Path "$tmp\invite"); $i++){Start-Sleep -Milliseconds 100}
     $invite=[IO.File]::ReadAllText("$tmp\invite")
-    $result=adb shell am instrument -w -e invite $invite -e mode $Mode org.zvonilka.test/org.zvonilka.app.AudioProbe
-    $result -notmatch 'zv4_'
+    $result=adb shell am instrument -w -e invite $invite -e mode $Mode -e count $Count org.zvonilka.test/org.zvonilka.app.AudioProbe
+    $result -notmatch 'zv5_'
     if (!($result -match 'INSTRUMENTATION_CODE: -1')){throw 'Android failed'}
     if (!$p.WaitForExit(5000) -or $p.ExitCode -ne 0){throw 'Windows failed'}
 }finally{

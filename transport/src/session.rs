@@ -7,6 +7,8 @@ use zvonilka_core::{Channel, MAX_PACKET};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Signal {
+    Roster(u64, Vec<String>),
+    Quic(String, Vec<std::net::SocketAddr>, Option<String>),
     Diag(journal::Message),
     Limits(Mode),
     Info(String, bool),
@@ -16,6 +18,7 @@ pub enum Signal {
     IceAck(u32, u8),
     Ping(u64, bool),
     Pong(u64, bool),
+    Full,
     Bye,
 }
 pub enum Event {
@@ -26,7 +29,8 @@ pub enum Event {
     Credentials(Option<relay::Credentials>, Option<journal::AccessError>),
     Down(Path),
 }
-const PATHS: [Path; 3] = [Path::Direct, Path::Turn, Path::WebSocket];
+const QUIC: usize = 3;
+const PATHS: [Path; 4] = [Path::Direct, Path::Turn, Path::WebSocket, Path::Iroh];
 const TURN: usize = 1;
 const WS: usize = 2;
 const TTL: Duration = Duration::from_secs(3);
@@ -182,16 +186,23 @@ impl Context {
                         failures+=1;
                         prefer_http=false;
                         self.status.send_modify(|s|s.last_error="HTTPS · обмен ключами");
-                        if !self.local.host&&failures>=5{break}
+                        if self.mesh.root&&!self.local.host&&failures>=5{break}
                         self.retry(failures).await;
                         continue
                     },
                     Ok(pair)=>pair,
                 }
             };
+            if self.mesh.pin.is_some_and(|p| p != remote) || remote == self.local.key.public() {
+                self.retry(1).await;
+                continue;
+            }
             self.journal.bind(remote);
             let http = matches!(&socket, relay::Link::Https(_));
             self.status.send_modify(|s| {
+                if !(self.local.host && self.mesh.root && self.mesh.full(remote)) {
+                    s.peer = Some(remote);
+                }
                 s.signal = if http { "HTTPS" } else { "WebSocket" };
                 s.reason = "Проверяем маршруты…";
             });
@@ -210,7 +221,7 @@ impl Context {
             stop.cancel();
             worker.abort();
             prefer_http = !http && !bye && self.status.borrow().path.is_none();
-            if bye && !self.local.host {
+            if self.mesh.root && (self.local.host || bye) {
                 break;
             }
             if bye
@@ -220,7 +231,7 @@ impl Context {
             } else {
                 failures += 1;
             }
-            if !self.local.host && failures >= 5 {
+            if self.mesh.root && !self.local.host && failures >= 5 {
                 break;
             }
             self.retry(failures).await;
@@ -229,12 +240,15 @@ impl Context {
             s.path = None;
             s.remote = None;
             s.ended = true;
-            s.reason = "Комната закрыта или недоступна";
+            s.reason = if s.full {
+                "Комната заполнена · максимум 10 человек"
+            } else {
+                "Комната закрыта или недоступна"
+            };
         });
         self.journal.record(&self.status.borrow(), true);
     }
     async fn retry(&self, failures: u32) {
-        self.audio.muted.store(true, Ordering::Relaxed);
         self.status.send_modify(|s| {
             *s = Status {
                 mode: self.local.policy.mode,
@@ -268,8 +282,18 @@ impl Context {
         if !call.admit(if e.host { remote } else { me }) {
             return false;
         }
-        let mut lanes: [Lane; 3] = Default::default();
+        let mut lanes: [Lane; 4] = Default::default();
         lanes[WS].tx = Some(ws);
+        if e.host && self.mesh.root && self.mesh.full(remote) {
+            lanes[WS].control(&mut ch, &Signal::Full);
+            let ms = if self.status.borrow().signal == "HTTPS" {
+                1200
+            } else {
+                120
+            };
+            sleep(Duration::from_millis(ms)).await;
+            return true;
+        }
         // WS preserves ordering. Agree on the stricter mode before advertising
         // access or requesting any credentials. 0.6.0 ignores unknown signals.
         let mut mode = e.policy.mode;
@@ -294,6 +318,23 @@ impl Context {
         } else {
             "отключён"
         };
+        let mut seq = 0u32;
+        let mut network = self.mesh.network();
+        let mut migrated = false;
+        let mut snapshot = None::<Instant>;
+        let mut sent_roster = 0;
+        let mut refresh = None::<Instant>;
+        let mut advertised = None::<Instant>;
+        let mut pong_count = 0u32;
+        let quic = e
+            .policy
+            .quic
+            .then(|| self.mesh.quic.start(e.host, events.clone(), stop.clone()));
+        stats.iroh = if quic.is_some() {
+            "проверка"
+        } else {
+            "отключён"
+        };
         let mut peer_pass = None;
         let mut requested = false;
         let start = Instant::now();
@@ -306,8 +347,10 @@ impl Context {
         loop {
             tokio::select! {
                 _=self.stop.cancelled()=>{
-                    for lane in &lanes{lane.control(&mut ch,&Signal::Bye);}
-                    sleep(Duration::from_millis(80)).await;
+                    for _ in 0..3{
+                        for lane in &lanes{lane.control(&mut ch,&Signal::Bye);}
+                        sleep(Duration::from_millis(26)).await;
+                    }
                     return true
                 },
                 _=timer.tick()=>{
@@ -320,7 +363,7 @@ impl Context {
                         }
                         stats.metrics.rtt_ms[i]=lane.rtt;
                         if i==WS&&http{continue}
-                        let standby=stats.path.is_some_and(|p|p<PATHS[i]);
+                        let standby=i!=QUIC && stats.path.is_some_and(|p|p<PATHS[i]);
                         lane.probe(&mut ch,m,muted!=m,standby);
                     }
                     muted=m;
@@ -332,8 +375,14 @@ impl Context {
                         lanes[0]=Lane::default();
                         call.lost(me,remote,Path::Direct);
                     }
+                    let changed=network!=self.mesh.network();
+                    if changed{
+                        network=self.mesh.network();advertised=None;migrated=true;
+                        for lane in &mut lanes{lane.last=None;}
+                    }
                     let previous=stats.path;
                     stats.path=call.route(me,remote,now);
+                    if previous.is_some() && stats.path.is_none(){for lane in &mut lanes{lane.last=None;}}
                     if previous==Some(Path::Direct) && stats.path!=previous {
                         stats.direct_losses+=1;
                         if stats.direct=="доступно" {stats.direct="потерян ответ";}
@@ -343,10 +392,11 @@ impl Context {
                     let turn_ok=mode==Mode::Auto && lanes[TURN].tx.is_some() &&
                         lanes[TURN].ok.is_some_and(|t|t.elapsed()<TTL);
                     let ws_ok=lanes[WS].tx.as_ref().is_some_and(|tx|!tx.is_closed());
-                    if stats.path==Some(Path::Direct) {
+                    let quic_ok=lanes[QUIC].ok.is_some_and(|t|t.elapsed()<TTL);
+                    if stats.path==Some(Path::Direct) && !changed {
                         direct.recovery.confirmed(now);
-                    } else if !e.policy.no_direct && (turn_ok||ws_ok) &&
-                        direct.recovery.due(now,e.policy.retry_after) {
+                    } else if !e.policy.no_direct && (turn_ok||ws_ok||quic_ok||changed) &&
+                        (changed||direct.recovery.due(now,e.policy.retry_after)) {
                         let n=direct.recovery.number.saturating_add(1);
                         direct.restart(e,n,&stop,&mut stats,"локально");
                         lanes[0]=Lane::default();
@@ -354,7 +404,21 @@ impl Context {
                     }
                     stats.rounds=direct.recovery.number;
                     let via_turn=turn_ok && (http || !ws_ok || stats.path==Some(Path::Turn));
-                    let control=&lanes[if via_turn {TURN} else {WS}];
+                    let control=&lanes[if quic_ok {QUIC} else if via_turn {TURN} else {WS}];
+                    let best=stats.path.and_then(|p|PATHS.iter().position(|v|*v==p)).unwrap_or(WS);
+                    if self.mesh.root && e.host && stats.remote.is_some(){
+                        let roster=self.mesh.roster.borrow();
+                        if (roster.0!=sent_roster || refresh.is_none_or(|t|t.elapsed()>Duration::from_secs(5))) &&
+                        lanes[best].control(&mut ch,&Signal::Roster(roster.0,roster.1.iter().map(|k|B64.encode(k)).collect())){
+                            refresh=Some(now);sent_roster=roster.0;
+                        }
+                    }
+                    if quic.is_some() && !quic_ok && advertised.is_none_or(|t|t.elapsed()>Duration::from_secs(if start.elapsed().as_secs()<8{2}else{15}))
+                    &&let Some(msg)=self.mesh.quic.advert() &&lanes[best].control(&mut ch,&msg){advertised=Some(now);}
+                    if mode==Mode::Auto && !self.mesh.root && !requested && !e.policy.no_turn && peer_pass==Some(false) && pass.is_none() && !matches!(stats.path,Some(Path::Direct|Path::Iroh)) &&
+                    let Some((_,creds))=self.mesh.cache.lock().unwrap().as_ref().filter(|(t,_)|t.elapsed()<Duration::from_secs(300)){
+                        requested=events.try_send(Event::Credentials(Some(creds.clone()),None)).is_ok();
+                    }
                     #[cfg(test)]
                     let skip=e.policy.drop_round==direct.recovery.number;
                     #[cfg(not(test))]
@@ -374,14 +438,18 @@ impl Context {
                         self.status.send_modify(|s|s.last_error=if http{"HTTPS · нет данных участника"}else{"WebSocket · нет данных участника"});
                         return false
                     }
-                    if stats.path.is_some(){live=Instant::now();}
+                    if stats.path.is_some(){live=Instant::now();if !changed && (quic_ok || lanes[0].ok.is_some_and(|t|t.elapsed()<Duration::from_secs(1))){migrated=false;}}
+                    else if migrated && live.elapsed()>Duration::from_secs(5){
+                        self.status.send_modify(|s|s.last_error="Не подтверждён голосовой маршрут");
+                        return false
+                    }
                     else if mode==Mode::DirectOnly&&lanes[WS].ok.is_some_and(|t|t.elapsed()<TTL){ /* signalling only */ }
                     else if live.elapsed()>Duration::from_secs(if http{25}else{10}){
                         self.status.send_modify(|s|s.last_error="Не подтверждён голосовой маршрут");
                         return false
                     }
                     if mode==Mode::Auto && !e.policy.no_turn && !requested && peer_pass.is_some() && start.elapsed()>Duration::from_millis(300)
-                        &&stats.path!=Some(Path::Direct) && (e.host||peer_pass==Some(false)){
+                        &&!matches!(stats.path,Some(Path::Direct|Path::Iroh)) && (e.host||peer_pass==Some(false)){
                         if let Some(token)=pass.take(){
                             requested=true;
                             stats.turn="запрос";
@@ -396,13 +464,18 @@ impl Context {
                     let lane=&lanes[index];
                     if stats.remote.is_some() && lane.tx.as_ref().is_some_and(|q|q.capacity()>4){
                         self.journal.send(http && index==WS,|msg|lane.control(&mut ch,&Signal::Diag(msg)));
+                        if stats.path.is_some() && snapshot.is_none_or(|t|t.elapsed()>Duration::from_secs(5)){
+                            snapshot=Some(now);
+                            self.journal.snapshots(||self.mesh.routes(remote),|msg|{lane.control(&mut ch,&Signal::Diag(msg));});
+                        }
                     }
                 },
                 Some(frame)=self.mic.recv()=>{
                     if self.audio.muted.load(Ordering::Relaxed)||stats.path.is_none(){continue}
-                    let mut payload=[0;512];
-                    if let Some(n)=codec.encode(frame,&mut payload)
-                    &&let Ok((path,packet))=ch.send(&call,Instant::now(),&payload[..n],&mut buffer)
+                    let mut payload=[0;512];let n=frame.len();
+                    seq=seq.wrapping_add(1);payload[..4].copy_from_slice(&seq.to_be_bytes());
+                    payload[4..n].copy_from_slice(&frame[4..]);
+                    if let Ok((path,packet))=ch.send(&call,Instant::now(),&payload[..n],&mut buffer)
                     && let Some(i)=PATHS.iter().position(|p|*p==path)
                     {if lanes[i].send(4,packet){stats.sent+=1;}else{stats.metrics.send_drops+=1;}}
                 },
@@ -416,6 +489,7 @@ impl Context {
                     Event::Credentials(creds,error)=>{
                         stats.turn_access_error=error;
                         if let (Some(c),Some(rx))=(creds,turn_rx.take()){
+                            *self.mesh.cache.lock().unwrap()=Some((Instant::now(),c.clone()));
                             stats.turn="проверка";
                             stats.stages[1]=Stage::Init;
                             ice::start(e.host,e.policy,Some(c),rx,events.clone(),stop.clone());
@@ -429,7 +503,7 @@ impl Context {
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
                         lanes[i].tx=Some(tx);
                         if path==Path::Turn{stats.tls=tls;}
-                        stats.stages[i]=Stage::Connected;
+                        if i==QUIC{stats.iroh="проверка";pong_count=0;}else{stats.stages[i]=Stage::Connected;}
                         self.journal.record(&stats,muted);
                     },
                     Event::Down(path)=>{
@@ -438,7 +512,7 @@ impl Context {
                         lanes[i]=Lane::default();
                         if i==0{stats.direct="нет ответа";}
                         if i==1{stats.turn="нет ответа";}
-                        if i==WS {stats.signal_down=true;}else{stats.stages[i]=stats.stages[i].down();}
+                        if i==WS {stats.signal_down=true;}else if i==QUIC{stats.iroh="нет ответа";advertised=None;}else{stats.stages[i]=stats.stages[i].down();}
                         self.journal.record(&stats,muted);
                     },
                     Event::Data(path,data)=>{
@@ -458,6 +532,10 @@ impl Context {
                         let Ok(plain)=ch.open_probe(packet)else{continue};
                         let Ok(signal)=serde_json::from_slice::<Signal>(&plain)else{continue};
                         match signal{
+                            Signal::Roster(n,keys)=>self.mesh.accept(n,keys,e),
+                            Signal::Quic(k,ips,r) =>if let Some(tx)=&quic && let Some(addr)=self.mesh.quic.address(k,ips,r){
+                                if tx.borrow().as_ref().is_none_or(|a|a.id==addr.id){tx.send_replace(Some(addr));}
+                            },
                             Signal::Diag(msg)=>self.journal.receive(msg,lanes[i].rtt),
                             Signal::Ping(id,m)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}
@@ -470,9 +548,17 @@ impl Context {
                                     lanes[i].ok=None;
                                     continue
                                 }
+                                if i==QUIC{
+                                    stats.iroh="доступно";pong_count=pong_count.saturating_add(1);
+                                    if e.policy.probe_only||pong_count<2{lanes[i].ok=None;continue}
+                                }
                                 call.confirm(e.id,me,remote,path,Instant::now(),TTL);
                                 if i==0{stats.direct="доступно";}
                                 if i==1{stats.turn="доступно";}
+                            },
+                            Signal::Full if self.mesh.root&&!e.host=>{
+                                self.status.send_modify(|s|s.full=true);
+                                return true
                             },
                             Signal::Bye=>return true,
                             Signal::Limits(limit) if i==WS&&peer_pass.is_none()=>{
@@ -494,7 +580,7 @@ impl Context {
                                 if i==WS && mode==Mode::Auto&&!e.policy.no_turn{let _=turn.try_send(signal);}
                             }
                             Signal::Auth(..)|Signal::Candidate(..)|Signal::IceAck(..)
-                                if (i==WS||i==TURN) && !e.policy.no_direct=>{
+                                if (i==WS||i==TURN||i==QUIC) && !e.policy.no_direct=>{
                                 if let Signal::Auth(t,ref u,ref p)=signal
                                     && !u.is_empty() && u.len()<=128 && !p.is_empty() && p.len()<=256
                                     && direct.recovery.can_adopt(t,Instant::now()){

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+iroh = { version = "=1.7.0", default-features=false, features=["tls-ring"] }
 zvonilka-audio = { path = "../audio" }
 zvonilka-core = { path = "../engine" }
 base64 = "0.22"

@@ -7,7 +7,7 @@ use cpal::{
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI32, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 pub use zvonilka_net::Block;
 use zvonilka_net::{AudioIn, AudioOut, Microphone, RATE, SIZE};
@@ -18,8 +18,6 @@ pub struct Capture {
     _stream: Stream,
 }
 pub struct Playback {
-    pub meter: Receiver<Block>,
-    pub volume: Arc<AtomicI32>,
     pub frames: SyncSender<(Block, f32)>,
     _stream: Stream,
 }
@@ -113,9 +111,7 @@ impl Playback {
         let dev = device(false, name)?;
         let cfg = dev.default_output_config().ok()?;
         let (tx, rx) = sync_channel(5);
-        let (level, meter) = sync_channel(4);
-        let volume = Arc::new(AtomicI32::new(100));
-        let source = net.map(|n| (n, volume.clone(), level));
+        let source = net;
         let stream = match cfg.sample_format() {
             SampleFormat::F32 => play::<f32>(&dev, &cfg.config(), rx, source),
             SampleFormat::I16 => play::<i16>(&dev, &cfg.config(), rx, source),
@@ -125,8 +121,6 @@ impl Playback {
         stream.play().ok()?;
         Some(Self {
             frames: tx,
-            meter,
-            volume,
             _stream: stream,
         })
     }
@@ -135,7 +129,7 @@ fn play<T: SizedSample + FromSample<f32>>(
     d: &cpal::Device,
     c: &cpal::StreamConfig,
     rx: Receiver<(Block, f32)>,
-    source: Option<(AudioOut, Arc<AtomicI32>, SyncSender<Block>)>,
+    source: Option<AudioOut>,
 ) -> Option<Stream> {
     let (rate, channels) = (c.sample_rate.0, c.channels as usize);
     let (mut data, mut scale, mut off, mut phase) = ([0; SIZE], 1f32, SIZE, 0u32);
@@ -147,11 +141,8 @@ fn play<T: SizedSample + FromSample<f32>>(
         move |samples: &mut [T], _| {
             for frame in samples.chunks_mut(channels) {
                 if off >= SIZE {
-                    let next = if let Some((net, volume, meter)) = &source {
-                        net.pop().map(|data| {
-                            let _ = meter.try_send(data);
-                            (data, volume.load(Ordering::Relaxed) as f32 / 100.)
-                        })
+                    let next = if let Some(net) = &source {
+                        net.pop().map(|data| (data, 1.))
                     } else {
                         rx.try_recv().ok()
                     };

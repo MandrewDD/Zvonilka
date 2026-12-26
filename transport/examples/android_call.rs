@@ -12,6 +12,14 @@ fn main() {
     let mut pos = 0;
     let host = Internet::start(None, "Windows").unwrap();
     host.journal.share(true);
+    let extra = env::args_os().nth(3).filter(|s| s == "3").map(|_| {
+        let c = Internet::start(Some(&host.link), "Windows2").unwrap();
+        c.journal.share(true);
+        c.mute(false);
+        c
+    });
+    let mut group_ok = false;
+    let mut windows_to_android = 0;
     fs::write(&path, &host.link).unwrap();
     host.mute(false);
     let (source, sink) = (host.input(), host.output());
@@ -32,6 +40,19 @@ fn main() {
                 ((((j / 2) as f32 * (0.22 + (n % 9) as f32 * 0.012)).sin() * 3800.) as i16)
                     .to_le_bytes()[j % 2]
             });
+            if let Some(c) = &extra {
+                c.input().push(b);
+                let _ = c.output().pop();
+                if [c, &host].iter().all(|w| {
+                    let peers = w.participants();
+                    peers.len() == 2 && peers.iter().all(|p| p.state.received >= 50)
+                }) {
+                    group_ok = true;
+                }
+                if let Some(p) = host.participants().iter().find(|p| p.name == "Android") {
+                    windows_to_android = windows_to_android.max(p.state.sent);
+                }
+            }
             if let Some(pcm) = sample.as_ref() {
                 let mut speech = pcm[pos..pos + SIZE].try_into().unwrap();
                 mic.process(&mut speech);
@@ -50,7 +71,11 @@ fn main() {
         {
             frames += 1;
         }
-        if frames >= 180 || (frames >= 50 && state.remote.is_none()) {
+        if extra.is_some() {
+            if group_ok && windows_to_android >= 100 && host.participants().len() == 1 {
+                break;
+            }
+        } else if frames >= 180 || (frames >= 50 && state.remote.is_none()) {
             break;
         }
         sleep(Duration::from_millis(20));
@@ -60,6 +85,10 @@ fn main() {
         host.status().report()
     );
     assert!(frames >= 50);
+    if extra.is_some() {
+        assert!(group_ok);
+        println!("Both Windows clients decoded both peers");
+    }
     let data: serde_json::Value = serde_json::from_str(&host.journal.export()).unwrap();
     println!("Windows received {} remote events", data["peer_events"]);
     assert!(data["peer_events"].as_u64().unwrap() > 0);

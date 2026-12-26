@@ -75,7 +75,7 @@ states! {
     HTTPS=>"HTTPS", WebSocket=>"WebSocket", Initial=>"вход", Local=>"локально", Peer=>"собеседник",
     Checking=>"проверка", Restart=>"повтор проверки", Idle=>"ожидание", Disabled=>"отключён",
     Lost=>"потерян ответ", Request=>"запрос", Denied=>"нет доступа", CredentialsFailed=>"ошибка получения доступа",
-    Timeout=>"нет ответа", Ready=>"доступно", DirectUDP=>"Напрямую · ICE UDP", TurnTLS=>"TURN · TLS", TurnUDP=>"TURN · UDP"
+    Timeout=>"нет ответа", Ready=>"доступно", QuicDirect=>"Напрямую · Iroh QUIC", DirectUDP=>"Напрямую · ICE UDP", TurnTLS=>"TURN · TLS", TurnUDP=>"TURN · UDP"
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Changes {
@@ -87,6 +87,7 @@ struct Changes {
     last_error: State,
     retries: u32,
     ice: State,
+    iroh: State,
     round: u32,
     peer_round: u32,
     initiator: State,
@@ -102,8 +103,8 @@ struct Changes {
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
 pub(super) struct Metrics {
-    pub rtt_ms: [Option<u32>; 3],
-    pub timeouts: [u32; 3],
+    pub rtt_ms: [Option<u32>; 4],
+    pub timeouts: [u32; 4],
     pub gaps: u64,
     pub late: u64,
     pub playback_drops: u64,
@@ -132,10 +133,37 @@ pub(super) enum Message {
     Row(u32, u64, Entry),
     Ack(u32, u64),
     Off(u32),
+    Routes(u32, Vec<Sample>),
+}
+
+// Scoped to a fresh per-call public key. No names, addresses or keys in exports.
+fn tag(p: Peer) -> u32 {
+    u32::from_be_bytes(
+        Sha256::new()
+            .chain_update(b"zvonilka/diagnostics/1")
+            .chain_update(p)
+            .finalize()[..4]
+            .try_into()
+            .unwrap(),
+    )
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Sample(u32, State, Option<u32>, Option<u32>, u32, u32, u64);
+pub(super) fn sample(peer: Peer, s: &Status) -> Sample {
+    Sample(
+        tag(peer),
+        state(s.label()),
+        s.metrics.rtt_ms[0],
+        s.metrics.rtt_ms[3],
+        s.metrics.timeouts[0],
+        s.metrics.timeouts[3],
+        s.metrics.gaps,
+    )
 }
 
 #[derive(Default)]
 struct Incoming {
+    routes: VecDeque<(u64, Vec<Sample>)>,
     epoch: u32,
     revoked: bool,
     entries: VecDeque<Entry>,
@@ -223,6 +251,7 @@ impl Journal {
             last_error: state(s.last_error),
             retries: s.retries,
             ice: state(s.direct),
+            iroh: state(s.iroh),
             round: s.rounds,
             peer_round: s.peer_round,
             initiator: state(s.round_source),
@@ -298,10 +327,40 @@ impl Journal {
             b.last_tx = Some((seq, now))
         }
     }
+    pub(super) fn snapshots(
+        &self,
+        routes: impl FnOnce() -> Vec<Sample>,
+        send: impl FnOnce(Message),
+    ) {
+        let b = self.0.lock().unwrap();
+        if b.enabled {
+            let v = routes();
+            if !v.is_empty() {
+                send(Message::Routes(b.epoch, v));
+            }
+        }
+    }
     pub(super) fn receive(&self, msg: Message, rtt: Option<u32>) {
         let mut b = self.0.lock().unwrap();
         let now = b.now();
         match msg {
+            Message::Routes(epoch, v)
+                if epoch == b.incoming.epoch
+                    && epoch != 0
+                    && !b.incoming.revoked
+                    && v.len() <= 8 =>
+            {
+                let rows = &mut b.incoming.routes;
+                if rows
+                    .back()
+                    .is_none_or(|(t, _)| now.saturating_sub(*t) >= 1000)
+                {
+                    if rows.len() >= 720 {
+                        rows.pop_front();
+                    }
+                    rows.push_back((now, v));
+                }
+            }
             Message::Ack(epoch, seq) => {
                 if b.epoch == epoch && b.last_tx.is_some_and(|(id, _)| id == seq) {
                     b.last_tx = None;
@@ -386,11 +445,13 @@ impl Journal {
             }))
             .collect();
         let report = serde_json::json!({
+            "peer_tag":b.peer.map(tag),"peer_routes":p.routes,
+            "peer_route_fields":["peer_tag","path","ice_ms","iroh_ms","ice_timeouts","iroh_timeouts","opus_gaps"],
             "schema":"zvonilka-call-1","local_side":local,"local_start_unix_ms":b.unix_ms,"export_elapsed_ms":b.now(),
             "sharing":b.enabled,"local_events":b.local.len(),"local_evicted":b.next-1-b.local.len() as u64,
             "peer_events":p.entries.len(),"peer_missing_or_evicted":p.dropped,"peer_offset_estimate_ms":p.offset,
             "peer_status":if p.revoked{"disabled"}else if p.entries.is_empty(){"no_data"}else{"received_so_far"},
-            "rtt_and_timeout_order":["direct","turn","websocket"],"stages_order":["direct","turn"],"candidate_order":["local","remote"],
+            "rtt_and_timeout_order":["direct","turn","websocket","iroh"],"stages_order":["direct","turn"],"candidate_order":["local","remote"],
         });
         drop(b);
         timeline.sort_by_key(|r| r.t_ms);
@@ -407,7 +468,7 @@ impl Journal {
         .unwrap()
     }
 }
-const VERSION: [u8; 3] = [0, 6, 5];
+const VERSION: [u8; 3] = [0, 7, 0];
 
 #[cfg(test)]
 mod tests {
@@ -443,6 +504,8 @@ mod tests {
         assert_eq!(b.peer_count(), 1);
         assert!(!b.export().contains("PRIVATE"));
         assert!(!b.export().contains("\"round\":0"));
+        a.snapshots(|| vec![sample([9; 32], &s)], |m| b.receive(m, None));
+        assert_eq!(b.0.lock().unwrap().incoming.routes.len(), 1);
         let _lost = packet(&b);
         a.bind([1; 32]);
         b.receive(packet(&a).unwrap(), None);
@@ -452,6 +515,11 @@ mod tests {
         a.share(false);
         b.receive(packet(&a).unwrap(), None);
         b.receive(row, None);
+        a.snapshots(
+            || panic!("sharing disabled"),
+            |_| panic!("sharing disabled"),
+        );
+        assert!(b.0.lock().unwrap().incoming.routes.is_empty());
         assert_eq!(b.peer_count(), 0);
         a.receive(packet(&b).unwrap(), None);
         assert!(packet(&a).is_none());
@@ -487,8 +555,8 @@ mod tests {
         e.state.candidates = [u32::MAX; 2];
         e.state.stun = e.state.candidates;
         e.metrics = Metrics {
-            rtt_ms: [Some(2999); 3],
-            timeouts: [u32::MAX; 3],
+            rtt_ms: [Some(2999); 4],
+            timeouts: [u32::MAX; 4],
             gaps: u64::MAX,
             late: u64::MAX,
             playback_drops: u64::MAX,

@@ -283,7 +283,7 @@ impl App {
                     {
                         if let Some(net) = self.room.as_ref().and_then(|r| r.net.as_ref()) {
                             let s = net.status();
-                            self.report = s.report();
+                            self.report = net.report();
                             self.message(format!("{} · ↑ {} ↓ {}", s.label(), s.sent, s.received));
                         } else if self.prefs.internet {
                             self.message("Для проверки войдите в комнату");
@@ -303,7 +303,7 @@ impl App {
                     .clicked()
                     {
                         if let Some(net) = self.room.as_ref().and_then(|r| r.net.as_ref()) {
-                            self.report = net.status().report();
+                            self.report = net.report();
                         }
                         if self.report.is_empty() {
                             self.message("Сначала выполните проверку");
@@ -317,7 +317,7 @@ impl App {
                             ui,
                             rect(x, y + 638., w, 50.),
                             "Делиться данными аналитики",
-                            "С собеседником в этом и будущих звонках",
+                            "С участниками в этом и будущих звонках",
                             &mut self.prefs.analytics,
                             true,
                         );
@@ -330,7 +330,7 @@ impl App {
                             log.share(self.prefs.analytics);
                             match log.peer_count() {
                                 0 => "Пока доступны только ваши данные".to_owned(),
-                                count => format!("Событий от собеседника · {count}"),
+                                count => format!("Событий от участников · {count}"),
                             }
                         } else {
                             "Сохранение доступно во время звонка".to_owned()

@@ -39,6 +39,16 @@ impl Http {
         })
     }
 
+    fn pair_key(&self) -> String {
+        B64.encode(
+            Sha256::new()
+                .chain_update(b"zvonilka/queue/1")
+                .chain_update(&self.key)
+                .chain_update(&self.id)
+                .finalize(),
+        )
+    }
+
     async fn post(&self, body: &Value) -> Fallible<Value> {
         let res = self
             .client
@@ -95,8 +105,17 @@ impl Http {
                         s.signal = "HTTPS";
                         s.reason = "Согласование по HTTPS…";
                     });
-                    http.retry(json!({"op":"answer","id":http.id,"data":B64.encode(response)}))
+                    // A subsequent join may replace the room offer. Move both queues
+                    // to the pair mailbox before publishing the reply.
+                    let answer = json!({"op":"answer","id":http.id,"data":B64.encode(response)});
+                    let private = http.pair_key();
+                    let common = std::mem::replace(&mut http.key, private.clone());
+                    http.retry(json!({"op":"offer","id":http.id,"data":data}))
                         .await?;
+                    http.retry(answer.clone()).await?;
+                    http.key = common;
+                    http.retry(answer).await?;
+                    http.key = private;
                     return Ok((http, peer, channel));
                 }
             }
@@ -109,7 +128,7 @@ impl Http {
             s.signal = "HTTPS";
             s.reason = "Пробуем через HTTPS…";
         });
-        let http = Self::new(e)?;
+        let mut http = Self::new(e)?;
         let (handshake, hello) = e.key.initiate(e.id, e.owner)?;
         let offer = B64.encode([&e.key.public()[..], &hello].concat());
         timeout(Duration::from_secs(19), async {
@@ -120,6 +139,7 @@ impl Http {
                 let result = http.retry(json!({"op":"read","id":http.id})).await?;
                 if let Some(answer) = result["data"].as_str() {
                     let ch = handshake.finish(&B64.decode(answer)?)?;
+                    http.key = http.pair_key();
                     return Ok((http, e.owner, ch));
                 }
             }

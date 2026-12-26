@@ -78,7 +78,10 @@ pub extern "system" fn Java_org_zvonilka_app_Native_state(env: JNIEnv, _: JClass
         return std::ptr::null_mut();
     };
     let s = room.net.status();
+    let peers = room.net.participants();
     let text = json!({
+        "owner":peers.iter().find(|p|p.owner).map(|p|p.name.as_str()).unwrap_or(""),
+        "peers":peers.iter().map(|p|json!({"id":p.id,"name":p.name,"muted":p.muted,"route":p.state.label(),"volume":p.volume,"received":p.state.received,"level":p.bars.iter().copied().fold(0f32,f32::max)})).collect::<Vec<_>>(),
         "name":s.remote.as_ref().map(|r|r.0.as_str()).unwrap_or(""),
         "muted":s.remote.as_ref().is_none_or(|r|r.1),
         "ready":s.path.is_some(),"micMuted":room.net.is_muted(),
@@ -86,7 +89,7 @@ pub extern "system" fn Java_org_zvonilka_app_Native_state(env: JNIEnv, _: JClass
         "peerEvents":room.net.journal.peer_count(),
         "route":s.label(),
         "mode":s.mode.label(),
-        "report":s.report(),
+        "report":room.net.report(),
         "received":s.received,"sent":s.sent
     });
     string(&env, &text.to_string())
@@ -168,4 +171,46 @@ pub extern "system" fn Java_org_zvonilka_app_Native_journal(env: JNIEnv, _: JCla
         .ok()
         .and_then(|lock| lock.as_ref().map(|r| r.net.journal.clone()));
     log.map_or(std::ptr::null_mut(), |j| string(&env, &j.export()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_init(
+    env: JNIEnv,
+    _: JClass,
+    context: jni::objects::JObject,
+) {
+    static CONTEXT: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
+    if let (Ok(vm), Ok(global)) = (env.get_java_vm(), env.new_global_ref(context)) {
+        CONTEXT.get_or_init(|| {
+            // The VM and the global Application reference outlive the DNS resolver.
+            unsafe {
+                zvonilka_net::install_android_jni_context(
+                    vm.get_java_vm_pointer().cast(),
+                    global.as_obj().as_raw().cast(),
+                );
+            }
+            global
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_volume(
+    _: JNIEnv,
+    _: JClass,
+    id: jint,
+    value: jint,
+) {
+    if let Ok(lock) = ROOM.lock()
+        && let Some(r) = lock.as_ref()
+    {
+        r.net.set_volume(id as u32, value.clamp(0, 150) as u32);
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_networkChanged(_: JNIEnv, _: JClass) {
+    if let Ok(lock) = ROOM.lock()
+        && let Some(r) = lock.as_ref()
+    {
+        r.net.network_changed();
+    }
 }

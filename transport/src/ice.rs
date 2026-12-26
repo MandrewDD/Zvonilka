@@ -81,7 +81,9 @@ async fn agent(host: bool, policy: Policy, creds: Option<Credentials>) -> Fallib
             "stun:stun.cloudflare.com:3478",
             "stun:stun.l.google.com:19302",
         ] {
-            config.urls.push(Url::parse_url(addr)?);
+            if policy.test_ws.is_none() {
+                config.urls.push(Url::parse_url(addr)?);
+            }
         }
     }
     let agent = Agent::new(config).await?;

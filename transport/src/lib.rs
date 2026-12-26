@@ -1,5 +1,8 @@
-//! Zvonilka two-party internet transport. Audio, signalling and route
+//! Zvonilka group internet transport. Audio, signalling and route
 //! health run independently of the UI and of the OS window event loop.
+mod group;
+mod quic;
+pub use group::{Participant, SessionJournal};
 mod https;
 mod ice;
 mod journal;
@@ -24,9 +27,11 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use zvonilka_core::{Call, DeviceKey, Path, Peer, SessionId};
 
-const PREFIX: &str = "zvonilka://join/zv4_";
+const PREFIX: &str = "zvonilka://join/zv5_";
 const INVALID: &str = "Нужна ссылка из интернет-версии Rust";
 const ERR: &str = "Не удалось запустить соединение";
+#[cfg(target_os = "android")]
+pub use iroh::dns::install_android_jni_context;
 pub use media::Codec;
 pub use zvonilka_audio::{Block, Microphone, RATE, SAMPLES, SIZE};
 /// Applies to voice only. Encrypted signalling still uses the rendezvous service.
@@ -59,6 +64,9 @@ impl Mode {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    peer: Option<Peer>,
+    full: bool,
+    pub iroh: &'static str,
     metrics: journal::Metrics,
     stages: [journal::Stage; 2],
     signal_down: bool,
@@ -88,6 +96,7 @@ pub struct Status {
 impl Status {
     pub fn label(&self) -> &'static str {
         match self.path {
+            Some(Path::Iroh) => "Напрямую · Iroh QUIC",
             Some(Path::Direct) => "Напрямую · ICE UDP",
             Some(Path::Turn) if self.tls => "TURN · TLS",
             Some(Path::Turn) => "TURN · UDP",
@@ -97,7 +106,7 @@ impl Status {
     }
     pub fn report(&self) -> String {
         format!(
-            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nICE — инициатор {}, последняя попытка собеседника {}, подтверждено адресов {}, потерь прямой связи {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
+            "Звонилка Rust\nРежим — {}\nСогласование — {}\nПоследний сбой — {}\nКанал — {}\nICE — {}, попытка {}, адресов {} / {}, из них STUN {} / {}\nICE — инициатор {}, последняя попытка собеседника {}, подтверждено адресов {}, потерь прямой связи {}\nIroh — {} · RTT ICE / Iroh {} / {} мс · таймауты {} / {}\nTURN — {}\nOpus, отправлено {} · получено {}\nПовторов соединения {}",
             self.mode.label(),
             self.signal,
             if self.last_error.is_empty() {
@@ -116,6 +125,11 @@ impl Status {
             self.peer_round,
             self.confirmed_candidates,
             self.direct_losses,
+            self.iroh,
+            self.metrics.rtt_ms[0].map_or_else(|| "—".into(), |n| n.to_string()),
+            self.metrics.rtt_ms[3].map_or_else(|| "—".into(), |n| n.to_string()),
+            self.metrics.timeouts[0],
+            self.metrics.timeouts[3],
             self.turn,
             self.sent,
             self.received,
@@ -126,6 +140,9 @@ impl Status {
 
 #[derive(Clone, Copy, Default)]
 struct Policy {
+    quic: bool,
+    probe_only: bool,
+    test_ws: Option<std::net::SocketAddr>,
     mode: Mode,
     #[cfg(test)]
     block_ws: bool,
@@ -143,9 +160,10 @@ struct Policy {
     retry_after: Option<Duration>,
     guest_only_pass: bool,
 }
+#[derive(Clone)]
 struct Endpoint {
     host: bool,
-    key: DeviceKey,
+    key: Arc<DeviceKey>,
     owner: Peer,
     id: SessionId,
     room: String,
@@ -187,7 +205,7 @@ impl Endpoint {
         Ok((
             Self {
                 host: invite.is_none(),
-                key,
+                key: Arc::new(key),
                 owner,
                 id,
                 room,
@@ -213,7 +231,8 @@ pub fn display_name(name: &str) -> String {
     }
 }
 pub struct Internet {
-    pub journal: Journal,
+    pub journal: SessionJournal,
+    view: Arc<group::View>,
     pub host: bool,
     pub link: String,
     status: watch::Receiver<Status>,
@@ -241,11 +260,12 @@ impl AudioOut {
     }
 }
 struct Context {
+    mesh: group::Mesh,
     journal: Journal,
     local: Endpoint,
     status: watch::Sender<Status>,
     audio: Arc<Audio>,
-    mic: mpsc::Receiver<Block>,
+    mic: mpsc::Receiver<Arc<Vec<u8>>>,
     out: std::sync::mpsc::SyncSender<Block>,
     stop: CancellationToken,
 }
@@ -263,6 +283,7 @@ impl Internet {
             name,
             Policy {
                 mode,
+                quic: true,
                 ..Default::default()
             },
         )
@@ -283,10 +304,11 @@ impl Internet {
             sink: Mutex::new(sink),
             muted: AtomicBool::new(true),
         });
-        let journal = Journal::new(host);
-        journal.record(&status.borrow(), true);
-        let mut context = Context {
+        let journal = SessionJournal::default();
+        let view = Arc::new(group::View::default());
+        let manager = group::Manager {
             journal: journal.clone(),
+            view: view.clone(),
             local,
             status: tx,
             audio: shared.clone(),
@@ -306,7 +328,7 @@ impl Internet {
                     .enable_all()
                     .build()
                 {
-                    rt.block_on(context.run());
+                    rt.block_on(manager.run());
                     let _ = finished.send(());
                     rt.shutdown_timeout(Duration::from_secs(1));
                 }
@@ -314,6 +336,7 @@ impl Internet {
             .map_err(|_| ERR)?;
         Ok(Self {
             journal,
+            view,
             host,
             link,
             status,

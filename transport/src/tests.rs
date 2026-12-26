@@ -408,7 +408,7 @@ fn journal_one_way_and_revoke_during_call() {
     wait(&|| b.journal.peer_count() > 0);
     assert_eq!(a.journal.peer_count(), 0);
     let json = b.journal.export();
-    assert!(!json.contains("Private") && !json.contains("zv4_"));
+    assert!(!json.contains("Private") && !json.contains("zv5_"));
     let data: serde_json::Value = serde_json::from_str(&json).unwrap();
     let rows = data["timeline"].as_array().unwrap();
     assert!(
@@ -420,4 +420,234 @@ fn journal_one_way_and_revoke_during_call() {
     a.journal.share(false);
     wait(&|| b.journal.peer_count() == 0);
     assert!(a.status().path.is_some() && b.status().path.is_some());
+}
+
+// In-process rendezvous only. Real TCP sockets, Noise, ICE, QUIC,
+// Opus and the production room manager on every simulated device.
+fn rendezvous() -> (std::net::SocketAddr, CancellationToken) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+        },
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
+        let l=tokio::net::TcpListener::from_std(listener).unwrap();
+        let mut waiting=std::collections::BTreeMap::new();
+        loop{
+            let (s,_)=tokio::select!{_=stop.cancelled()=>return,r=l.accept()=>r.unwrap()};
+            s.set_nodelay(true).unwrap();
+            let mut key=String::new();
+            let Ok(mut b)=accept_hdr_async(s,|req:&Request,mut resp:Response|{
+                let p=&req.headers()["sec-websocket-protocol"];
+                key=p.to_str().unwrap().to_string();
+                resp.headers_mut().insert("sec-websocket-protocol",p.clone());Ok(resp)
+            }).await else{continue};
+            let Some(mut a):Option<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>=waiting.remove(&key)else{waiting.insert(key,b);continue};
+            tokio::spawn(async move{
+                for ws in [&mut a,&mut b]{if ws.send(Message::Text("ready".into())).await.is_err(){return}}
+                loop{tokio::select!{
+                    m=a.next()=>if let Some(Ok(v))=m{if b.send(v).await.is_err(){return}}else{return},
+                    m=b.next()=>if let Some(Ok(v))=m{if a.send(v).await.is_err(){return}}else{return}
+                }}
+            });
+        }
+    })
+    });
+    (addr, cancel)
+}
+
+fn mesh(n: usize, cloud: bool, probe_only: bool) {
+    let (addr, stop) = rendezvous();
+    let p = Policy {
+        mode: if cloud { Mode::Auto } else { Mode::DirectOnly },
+        quic: true,
+        probe_only,
+        test_ws: (!cloud).then_some(addr),
+        ..Default::default()
+    };
+    let mut clients = vec![Internet::open(None, "owner", p).unwrap()];
+    for i in 1..n {
+        clients.push(Internet::open(Some(&clients[0].link), &format!("person{i}"), p).unwrap());
+    }
+    let start = Instant::now();
+    for c in &clients {
+        c.journal.share(true);
+        c.mute(false);
+    }
+    let mut played = vec![0; n];
+    let mut k = 0;
+    loop {
+        let mut ok = true;
+        k += 1;
+        for (i, c) in clients.iter().enumerate() {
+            let b = std::array::from_fn(|j| {
+                (((j as f32 / 2.)
+                    .floor()
+                    .mul_add(0.055 + i as f32 * 0.021, k as f32)
+                    .sin()
+                    * 2600.) as i16)
+                    .to_le_bytes()[j % 2]
+            });
+            c.input().push(b);
+            if c.output().pop().is_some_and(|f| {
+                f.chunks_exact(2)
+                    .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 450)
+            }) {
+                played[i] += 1;
+            }
+            let ps = c.participants();
+            ok &= ps.len() == n - 1
+                && played[i] >= 25
+                && ps.iter().all(|p| {
+                    p.state.received >= 25
+                        && p.state.path.is_some()
+                        && (cloud || p.state.iroh == "доступно")
+                        && (!probe_only || p.state.path == Some(Path::Direct))
+                });
+        }
+        if ok {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(if cloud { 40 } else { 17 }) {
+            for (i, c) in clients.iter().enumerate() {
+                println!(
+                    "{i} {:?} {:?}",
+                    played[i],
+                    c.participants()
+                        .iter()
+                        .map(|p| (&p.name, p.state.label(), p.state.received, p.state.iroh))
+                        .collect::<Vec<_>>()
+                )
+            }
+            panic!("mesh {n} incomplete")
+        }
+        sleep(Duration::from_millis(20));
+    }
+    println!(
+        "mesh {n}, {} directions, audible {played:?}, {:?}, QUIC paths {}",
+        n * (n - 1),
+        start.elapsed(),
+        clients
+            .iter()
+            .flat_map(Internet::participants)
+            .filter(|p| p.state.path == Some(Path::Iroh))
+            .count()
+    );
+    for c in &clients {
+        let ps = c.participants();
+        c.set_volume(ps[0].id, 180);
+        let r: serde_json::Value = serde_json::from_str(&c.journal.export()).unwrap();
+        assert!(!r.to_string().contains("person"));
+        assert!(
+            r["pairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["peer_events"].as_u64().unwrap() > 0)
+                .count()
+                >= n - 1
+        );
+    }
+    sleep(Duration::from_millis(100));
+    assert!(
+        clients[0]
+            .participants()
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.volume == if i == 0 { 150 } else { 100 })
+    );
+    if n == 3 && !cloud {
+        clients[1].network_changed();
+        for _ in 0..150 {
+            if clients[1]
+                .participants()
+                .iter()
+                .all(|p| p.state.rounds >= 2 && p.state.path == Some(Path::Direct))
+            {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        assert!(
+            clients[1]
+                .participants()
+                .iter()
+                .all(|p| p.state.rounds >= 2 && p.state.path == Some(Path::Direct))
+        );
+    }
+    if n == 10 {
+        let overflow = Internet::open(Some(&clients[0].link), "excess", p).unwrap();
+        for _ in 0..100 {
+            if overflow.status().ended {
+                break;
+            }
+            sleep(Duration::from_millis(25));
+        }
+        assert!(
+            overflow.status().ended && overflow.status().full,
+            "{}",
+            overflow.report()
+        );
+        assert_eq!(clients[0].participants().len(), 9);
+    }
+    clients.pop();
+    for _ in 0..100 {
+        if clients.iter().all(|c| c.participants().len() == n - 2) {
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    assert!(clients.iter().all(|c| c.participants().len() == n - 2));
+    clients.remove(0);
+    for _ in 0..40 {
+        if clients.iter().all(|c| c.status().ended) {
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    for c in &clients {
+        assert!(c.status().ended, "{}", c.report());
+    }
+    stop.cancel();
+}
+#[test]
+fn mesh_probe_first() {
+    mesh(3, false, true)
+}
+#[test]
+fn mesh_five() {
+    mesh(5, false, false)
+}
+#[test]
+fn mesh_ten() {
+    mesh(10, false, false)
+}
+#[test]
+fn mesh_iroh_without_ice() {
+    let (addr, stop) = rendezvous();
+    check(
+        Policy {
+            mode: Mode::DirectOnly,
+            no_direct: true,
+            quic: true,
+            test_ws: Some(addr),
+            ..Default::default()
+        },
+        &[Path::Iroh],
+    );
+    stop.cancel();
+}
+#[test]
+#[ignore]
+fn mesh_public() {
+    mesh(3, true, false)
 }

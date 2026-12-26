@@ -39,6 +39,9 @@ pub async fn pair(
         let (s, p, c) = websocket(e, status).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>((Link::Socket(s), p, c))
     };
+    if e.policy.test_ws.is_some() {
+        return ws.await;
+    }
     if e.host {
         // A phone unable to upgrade to WebSocket can still reach a waiting host.
         // Continue listening on both paths, even after a failed WS handshake.
@@ -96,8 +99,12 @@ async fn websocket(
         return Err("simulated connection failure".into());
     }
     let role = if e.host { "host" } else { "guest" };
-    let mut req =
-        format!("wss://zvonilka-groups.moseenkowam.workers.dev/v1/{role}").into_client_request()?;
+    let url = if let Some(addr) = e.policy.test_ws {
+        format!("ws://{addr}/v1/{role}")
+    } else {
+        format!("wss://zvonilka-groups.moseenkowam.workers.dev/v1/{role}")
+    };
+    let mut req = url.into_client_request()?;
     req.headers_mut()
         .insert("Sec-WebSocket-Protocol", e.room.parse()?);
     let cfg = WebSocketConfig::default()
@@ -189,7 +196,7 @@ pub fn pass(e: &Endpoint) -> Option<String> {
     (p.len() == 64 && p.bytes().all(|c| c.is_ascii_hexdigit())).then(|| p.to_owned())
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct Credentials {
     pub username: String,
     pub credential: String,

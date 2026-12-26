@@ -12,7 +12,14 @@ public final class CallService extends Service {
     static String link, name, lastMessage;
     static boolean host;
     volatile boolean muted = true, loud, listening = true, running;
-    volatile int volume = 100;
+    private final android.net.ConnectivityManager.NetworkCallback networks = new android.net.ConnectivityManager.NetworkCallback(){
+        private android.net.Network current;
+        public void onAvailable(android.net.Network n){
+            if(current!=null && !current.equals(n))Native.networkChanged();
+            current=n;
+        }
+        public void onLost(android.net.Network n){ if(n.equals(current))Native.networkChanged(); }
+    };
     volatile String error;
     private AudioManager audio;
     private Thread recorder, player;
@@ -20,6 +27,7 @@ public final class CallService extends Service {
 
     static boolean start(Context context, String invite, String user, int mode) {
         if (active != null || link != null) return false;
+        Native.init(context.getApplicationContext());
         link = Native.open(invite, user, mode);
         if (link == null) return false;
         Native.share(context.getSharedPreferences("voice",MODE_PRIVATE).getBoolean("analytics",false));
@@ -58,6 +66,7 @@ public final class CallService extends Service {
         if(prefs.getBoolean("loud",false))speaker(true);
         active = this;
         running = true;
+        try{getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networks);}catch(RuntimeException ignored){}
         player = new Thread(this::play, "voice-out");
         player.start();
         main.post(this::watch);
@@ -166,15 +175,6 @@ public final class CallService extends Service {
             while (running) {
                 if (!Native.play(frame)) { SystemClock.sleep(5); continue; }
                 if (!listening) continue;
-                int gain = volume;
-                if (gain != 100) {
-                    for (int j=0; j<frame.length; j+=2) {
-                        int v = (frame[j]&255) | (frame[j+1]<<8);
-                        v = Math.min(32767, Math.max(-32768, v * gain / 100));
-                        frame[j] = (byte)v;
-                        frame[j+1] = (byte)(v >> 8);
-                    }
-                }
                 int pos=0;
                 while (running && pos<frame.length) {
                     int n=sink.write(frame,pos,frame.length-pos,AudioTrack.WRITE_BLOCKING);
@@ -191,6 +191,7 @@ public final class CallService extends Service {
 
     @Override public void onDestroy() {
         running = false;
+        try{getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networks);}catch(RuntimeException ignored){}
         main.removeCallbacksAndMessages(null);
         Native.mute(true);
         Native.leave();

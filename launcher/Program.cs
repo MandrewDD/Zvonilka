@@ -51,7 +51,11 @@ internal static class Program
                 Updater.InstallAsync(next).GetAwaiter().GetResult();
                 return 10;
             }
-            using var payload = Self.GetManifestResourceStream("desktop.exe");
+            using var compressed = Self.GetManifestResourceStream("desktop.exe");
+            using var payload = new MemoryStream();
+            using (var unzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionMode.Decompress))
+                unzip.CopyTo(payload);
+            payload.Position = 0;
             using var notices = Self.GetManifestResourceStream("notices.txt");
             var digest = Hash(payload);
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

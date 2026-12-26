@@ -9,6 +9,7 @@ pub type SessionId = [u8; 16];
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Path {
     Direct,
+    Iroh,
     PeerRelay(Peer),
     Turn,
     WebSocket,
@@ -151,7 +152,7 @@ impl Call {
         {
             return Some(Path::PeerRelay(via));
         }
-        [Path::Turn, Path::WebSocket]
+        [Path::Iroh, Path::Turn, Path::WebSocket]
             .into_iter()
             .find(|&p| self.fresh(a, b, p, now))
     }

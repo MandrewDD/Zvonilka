@@ -6,6 +6,9 @@ final class Native {
     static native void filters(boolean noise, boolean gain);
     static native String open(String link, String name, int mode);
     static native String state();
+    static native void volume(int id,int percent);
+    static native void networkChanged();
+    static native void init(android.content.Context application);
     static native void share(boolean enabled);
     static native String journal();
     static native void mute(boolean muted);

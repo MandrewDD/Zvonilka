@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout content;
     private EditText name;
-    private TextView title,status,route,peer,microphone,loud,mute,me,modeLabel,modeHint,updateButton;
+    private TextView title,status,microphone,loud,mute,me,modeLabel,modeHint,updateButton;
     private String pending;
     private static final int SAVE_LOG=707;
     private TextView logStatus;
@@ -181,7 +181,7 @@ public final class MainActivity extends Activity {
         speaker.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("loud",on).apply());
         body.addView(speaker);
         CheckBox listen=new CheckBox(this);
-        listen.setText("Слышать собеседника при входе");
+        listen.setText("Слышать участников при входе");
         listen.setChecked(prefs.getBoolean("listen",true));
         listen.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("listen",on).apply());
         body.addView(listen);
@@ -197,7 +197,7 @@ public final class MainActivity extends Activity {
         });
         body.addView(sharing);
         TextView note=new TextView(this);
-        note.setText("С собеседником в этом и будущих звонках. Без голоса, имён, IP-адресов и ссылок.");
+        note.setText("С участниками в этом и будущих звонках. Без голоса, имён, IP-адресов и ссылок.");
         note.setTextColor(DIM);body.addView(note);
         if(room){
             logStatus=new TextView(this);
@@ -272,7 +272,7 @@ public final class MainActivity extends Activity {
         ClipData c=cb.getPrimaryClip();
         if(c!=null && c.getItemCount()>0 && c.getItemAt(0).getText()!=null){
             String link=c.getItemAt(0).getText().toString().trim();
-            if(link.startsWith("zvonilka://join/zv4_")){begin(link);return;}
+            if(link.startsWith("zvonilka://join/zv5_")){begin(link);return;}
         }
         EditText field=new EditText(this);field.setHint("zvonilka://join/…");field.setSingleLine();
         field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -284,7 +284,7 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
     }
     private void begin(String link){
-        if(!link.isEmpty()&&!link.startsWith("zvonilka://join/zv4_")){toast("Нужна ссылка из версии 0.6");return;}
+        if(!link.isEmpty()&&!link.startsWith("zvonilka://join/zv5_")){toast("Нужна ссылка из Звонилки");return;}
         prefs.edit().putString("name",name.getText().toString().trim()).apply();
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             pending=link;
@@ -308,6 +308,38 @@ public final class MainActivity extends Activity {
         if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && invite!=null)begin(invite);
         else toast("Для звонков нужен доступ к микрофону");
     }
+    private LinearLayout people;
+    private void participants(org.json.JSONArray list)throws org.json.JSONException{
+        for(int i=0;i<list.length();i++){
+            JSONObject p=list.getJSONObject(i);
+            final int id=p.getInt("id");
+            LinearLayout row=(LinearLayout)people.getChildAt(i);
+            if(row==null||!Integer.valueOf(id).equals(row.getTag())){
+                if(row!=null)people.removeViewAt(i);
+                row=new LinearLayout(this);row.setTag(id);row.setOrientation(LinearLayout.VERTICAL);
+                TextView name=new TextView(this);name.setSingleLine();name.setTextSize(17);name.setTextColor(FG);
+                name.setPadding(0,dp(14),0,0);row.addView(name);
+                TextView route=new TextView(this);route.setTextSize(13);route.setTextColor(DIM);row.addView(route);
+                SeekBar volume=new SeekBar(this);
+                volume.setMax(150);
+                volume.setProgress(p.getInt("volume"));
+                volume.setContentDescription("Громкость · "+p.getString("name"));
+                volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                    public void onProgressChanged(SeekBar s,int value,boolean user){if(user)Native.volume(id,value);}
+                    public void onStartTrackingTouch(SeekBar s){}
+                    public void onStopTrackingTouch(SeekBar s){toast("Громкость "+s.getProgress()+"%");}
+                });
+                row.addView(volume,new LinearLayout.LayoutParams(-1,dp(40)));
+                people.addView(row,i);
+            }
+            TextView name=(TextView)row.getChildAt(0);
+            double level=p.getDouble("level");
+            name.setText(p.getString("name")+(p.getBoolean("muted")?"   ·   микрофон выкл.":"  "+"▏▎▍▌▋▊▉█".substring(0,(int)(level*8))));
+            name.setTextColor(level>0.97?0xffff9a9a:FG);
+            ((TextView)row.getChildAt(1)).setText(p.getString("route")+"   ·   "+p.getInt("volume")+"%");
+        }
+        while(people.getChildCount()>list.length())people.removeViewAt(list.length());
+    }
     private void showRoom(){
         room=true;header();
         title=action("Комната",Color.TRANSPARENT,26,v->{
@@ -316,19 +348,10 @@ public final class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setTextSize(21);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
         status=label("Подключение…",14,DIM,0);
-        me=label("",17,FG,34);peer=label("",17,FG,26);
-        route=label("",14,DIM,5);
-        SeekBar volume=new SeekBar(this);
-        volume.setMax(150);
-        volume.setProgress(CallService.active==null?100:CallService.active.volume);
-        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int value,boolean user){
-                if(CallService.active!=null)CallService.active.volume=value;
-            }
-            public void onStartTrackingTouch(SeekBar s){}
-            public void onStopTrackingTouch(SeekBar s){toast("Громкость "+s.getProgress()+"%");}
-        });
-        content.addView(volume,new LinearLayout.LayoutParams(-1,dp(44)));
+        me=label("",17,FG,18);
+        people=new LinearLayout(this);
+        people.setOrientation(LinearLayout.VERTICAL);
+        content.addView(people,new LinearLayout.LayoutParams(-1,-2));
         space();
         TextView report=action("Копировать отчёт",Color.TRANSPARENT,10,v->{
             try{copy(new JSONObject(Native.state()).getString("report"),"Отчёт скопирован");}
@@ -353,17 +376,16 @@ public final class MainActivity extends Activity {
             JSONObject state=new JSONObject(Native.state());
             if(logStatus!=null){
                 int events=state.optInt("peerEvents");
-                logStatus.setText(events==0?"Пока доступны только ваши данные":"Событий от собеседника · "+events);
+                logStatus.setText(events==0?"Пока доступны только ваши данные":"Событий от участников · "+events);
             }
-            String other=state.getString("name");
+            String other=state.getString("owner");
             boolean ready=state.getBoolean("ready");
             String owner=CallService.host?CallService.name:other;
             title.setText((owner.isEmpty()?"…":owner)+" Room     ↗  Ссылка");
             status.setText(ready?"▮▮▮   На связи":state.getString("route"));
             status.setTextColor(ready?0xffbddc85:DIM);
             me.setText(CallService.name+"   ·   вы");
-            peer.setText(other.isEmpty()?"":other+(state.getBoolean("muted")?"   ·   микрофон выкл.":""));
-            route.setText((ready?state.getString("route")+"   ·   ":"")+state.getString("mode"));
+            participants(state.getJSONArray("peers"));
             microphone.setEnabled(ready||!c.muted);
             microphone.setAlpha(microphone.isEnabled()?1f:0.55f);
             microphone.setText(c.muted?"Микрофон выкл.":"Микрофон вкл.");

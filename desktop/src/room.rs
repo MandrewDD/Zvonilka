@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use zvonilka_net::Internet;
 
 pub struct Member {
+    pub id: u32,
     pub name: String,
     pub route: String,
     pub symbol: &'static str,
@@ -20,6 +21,7 @@ pub struct Member {
 impl Member {
     fn new(name: &str, me: bool, owner: bool) -> Self {
         Self {
+            id: 0,
             name: display_name(name),
             route: if owner {
                 "Создатель"
@@ -269,30 +271,51 @@ impl App {
                 self.message(state.reason);
                 return;
             }
-            if let Some((name, mute)) = &state.remote {
-                let other = usize::from(net.host);
-                if room.members.len() == 1 {
-                    room.members
-                        .insert(other, Member::new(name, false, !net.host));
-                    room.owner = room.members[0].name.clone();
-                    self.notice = None;
-                }
-                let peer = &mut room.members[other];
-                peer.muted = *mute;
-                peer.route = state.label().into();
-                peer.symbol = match state.path {
-                    Some(zvonilka_core::Path::Direct) => "direct",
+            let ps = net.participants();
+            if ps.is_empty() && room.members.len() > 1 {
+                room.mute = true;
+                room.talking = false;
+            } else if !ps.is_empty() && room.members.len() == 1 {
+                self.notice = None;
+            }
+            room.members
+                .retain(|m| m.me || ps.iter().any(|p| p.id == m.id));
+            for p in ps {
+                let idx = room
+                    .members
+                    .iter()
+                    .position(|m| m.id == p.id)
+                    .unwrap_or_else(|| {
+                        let mut m = Member::new(&p.name, false, p.owner);
+                        m.id = p.id;
+                        m.volume = p.volume as i32;
+                        let idx = if p.owner {
+                            room.owner = p.name.clone();
+                            0
+                        } else {
+                            room.members.len()
+                        };
+                        room.members.insert(idx, m);
+                        idx
+                    });
+                let peer = &mut room.members[idx];
+                peer.muted = p.muted;
+                peer.route = p.state.label().into();
+                peer.symbol = match p.state.path {
+                    Some(zvonilka_core::Path::Direct | zvonilka_core::Path::Iroh) => "direct",
                     Some(zvonilka_core::Path::Turn) => "cloud",
                     Some(zvonilka_core::Path::WebSocket) => "ws",
                     _ => "",
                 };
-                if room.last_output.elapsed() > Duration::from_millis(250) {
-                    peer.level = 0.;
+                if peer.volume != p.volume as i32 {
+                    net.set_volume(p.id, peer.volume as u32);
                 }
-            } else if room.members.len() > 1 {
-                room.members.retain(|m| m.me);
-                room.mute = true;
-                room.talking = false;
+                peer.bars = p.bars;
+                peer.level = if p.muted {
+                    0.
+                } else {
+                    p.bars.into_iter().fold(0f32, f32::max).powi(2)
+                };
             }
         }
         let names = (
@@ -308,7 +331,7 @@ impl App {
             room.device_names = names;
         }
         let mut problem = None;
-        let connected = room.members.len() == 2;
+        let connected = room.members.len() > 1;
         if !connected || room.mute {
             room.mic = None;
         } else if room.mic.is_none() {
@@ -341,7 +364,7 @@ impl App {
         }
         if let Some(net) = &room.net {
             net.mute(!room.talking || !connected);
-            let me = &mut room.members[usize::from(!net.host && connected)];
+            let me = room.members.iter_mut().find(|m| m.me).unwrap();
             me.muted = !room.talking;
             if let Some(mic) = &room.mic {
                 while let Ok(block) = mic.frames.try_recv() {
@@ -350,19 +373,9 @@ impl App {
                     }
                 }
             }
-            if connected {
-                let peer = &mut room.members[usize::from(net.host)];
-                if let Some(play) = &room.speaker {
-                    play.volume
-                        .store(peer.volume, std::sync::atomic::Ordering::Relaxed);
-                    while let Ok(frame) = play.meter.try_recv() {
-                        peer.signal(&frame);
-                        room.last_output = Instant::now();
-                    }
-                } else {
-                    let out = net.output();
-                    while out.pop().is_some() {}
-                }
+            if connected && room.speaker.is_none() {
+                let out = net.output();
+                while out.pop().is_some() {}
             }
             ctx.request_repaint_after(Duration::from_millis(if connected { 24 } else { 100 }));
             if let Some(msg) = problem {
