@@ -65,6 +65,7 @@ internal static class SelfTest
 
     public static void Run()
     {
+        TestNetworkLog();
         Task.Run(CheckUpdates).GetAwaiter().GetResult();
         TestMicrophone();
         TestVoiceMeter();
@@ -131,6 +132,23 @@ internal static class SelfTest
         using var cancel = new CancellationTokenSource(100);
         try { waiting.WaitForGuest(cancel.Token); Check(false); }
         catch (Exception) when (cancel.IsCancellationRequested) { }
+    }
+
+    private static void TestNetworkLog()
+    {
+        NetworkLog.Start("test");
+        Check(NetworkLog.Address(IPAddress.Parse("100.64.1.1")) == "shared-v4");
+        Check(NetworkLog.Address(IPAddress.Parse("192.168.1.1")) == "local-v4");
+        Check(NetworkLog.Address(IPAddress.IPv6Loopback) == "loopback");
+        Check(NetworkLog.Address(IPAddress.Parse("fd00::1")) == "local-v6");
+        Check(NetworkLog.Error(new IOException("private", new SocketException((int)SocketError.ConnectionReset))) ==
+            "socket-ConnectionReset");
+        for (int i = 0; i < 400; i++) NetworkLog.Add("test " + i);
+        NetworkLog.Add(NetworkLog.Error(new IOException("private")));
+        string report = NetworkLog.Report();
+        Check(report.Split('\n').Length == 360 && report.Contains("test 399") && !report.Contains("private"));
+        NetworkLog.Start("self-test");
+        Check(!NetworkLog.Report().Contains("test 399"));
     }
 
     private sealed class UpdateServer : HttpMessageHandler

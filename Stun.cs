@@ -66,9 +66,20 @@ internal sealed class Stun
     }
 
     public static (Stun?, IPEndPoint?) Discover(Socket socket, CancellationToken token)
+        => Query(socket, token, false);
+
+    internal static void CompareMappings(CancellationToken token)
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        Query(socket, token, true);
+    }
+
+    private static (Stun?, IPEndPoint?) Query(Socket socket, CancellationToken token, bool compare)
     {
         var pending = new[] { ResolveAsync("stun.cloudflare.com", 3478), ResolveAsync("stun.l.google.com", 19302) };
         var queries = new List<Stun>();
+        var answers = compare ? new Dictionary<Stun, IPEndPoint>() : null;
         var data = new byte[2048];
         var clock = Stopwatch.StartNew();
         long retry = 450;
@@ -92,8 +103,22 @@ internal sealed class Stun
             try { n = socket.ReceiveFrom(data, ref from); }
             catch (SocketException) { continue; }
             foreach (var q in queries)
-                if (q.Read(data, n, from) is IPEndPoint endpoint) return (q, endpoint);
+            {
+                if (q.Read(data, n, from) is not IPEndPoint endpoint) continue;
+                if (answers == null) return (q, endpoint);
+                if (answers.ContainsKey(q)) break;
+                answers.Add(q, endpoint);
+                NetworkLog.Add($"stun {(q.server.Port == 3478 ? "cloudflare" : "google")} reply {clock.ElapsedMilliseconds}ms");
+                if (answers.Count == 2)
+                {
+                    var first = answers.Values.First();
+                    NetworkLog.Add($"stun same-socket sameIP={first.Address.Equals(endpoint.Address)} samePort={first.Port == endpoint.Port}");
+                    if (!first.Equals(endpoint)) NetworkLog.Add("Два сервера STUN увидели разные внешние адреса или порты одного сокета.");
+                    return (q, endpoint);
+                }
+            }
         }
+        if (compare) NetworkLog.Add($"stun dns={queries.Count}/2 replies={answers!.Count}/2 — недостаточно ответов для сравнения портов.");
         return (null, null);
     }
 }

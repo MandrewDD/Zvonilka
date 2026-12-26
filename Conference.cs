@@ -159,7 +159,7 @@ internal sealed partial class PeerPipe : IDisposable
                 Flush();
             }
         }
-        catch (Exception) { Abort(); }
+        catch (Exception ex) { NetworkLog.Add($"{Protocol} writer {NetworkLog.Error(ex)}"); Abort(); }
     }
     internal void Run(Action<byte[], int, int> handle, CancellationToken token)
     {
@@ -332,6 +332,7 @@ internal sealed partial class Conference : IDisposable
                     using var pipe = new PeerPipe(link, Me);
                     links = new[] { pipe };
                     Connected = true;
+                    NetworkLog.Add("guest ready " + link.Protocol);
                     Status = "Получаем список участников…";
                     Announce();
                     if (online && !relayOnly && !TurnRoute.PreferTurn && pipe.Cloud)
@@ -340,6 +341,7 @@ internal sealed partial class Conference : IDisposable
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && !Ended)
                 {
+                    NetworkLog.Add($"guest {Route} {NetworkLog.Error(error)} reconnects={Reconnects} txAudio={Encoded} rxAudio={Received} output={OutputSignal}");
                     if (testing) Console.Error.WriteLine($"Guest {Me.Name} {Route} failed: {error.GetType().Name} ({error.InnerException?.GetType().Name})");
                     if (Connected)
                     {
@@ -423,12 +425,13 @@ internal sealed partial class Conference : IDisposable
                             People = new[] { Me }.Concat(links.Select(p => p.User)).ToArray();
                         }
                         previous?.Abort();
+                        NetworkLog.Add("host accepted " + link.Protocol);
                         Announce();
                     }
                     finally { Interlocked.Decrement(ref handshakes); }
                     pipe.Run((b, o, n) => Handle(pipe, b, o, n), token);
                 }
-                catch (Exception) { }
+                catch (Exception ex) { NetworkLog.Add($"host {link.Protocol} {NetworkLog.Error(ex)} txAudio={Encoded} rxAudio={Received}"); }
                 finally
                 {
                     if (pipe != null)

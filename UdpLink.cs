@@ -108,9 +108,13 @@ internal sealed class UdpLink : IVoiceLink
     public int Receive(byte[] frame)
     {
         int n = channel.Receive(message, 0, message.Length, 8500);
-        if (n < 2) throw new EndOfStreamException();
+        if (n < 2)
+        {
+            NetworkLog.Add($"{Protocol} {(n < 0 ? "receive-timeout" : "short-frame")}");
+            throw new EndOfStreamException();
+        }
         int size = (message[0] << 8) | message[1];
-        if (size == 0xffff) throw new EndOfStreamException();
+        if (size == 0xffff) { NetworkLog.Add(Protocol + " peer-stop"); throw new EndOfStreamException(); }
         if (size != n - 2 || size > frame.Length) throw new InvalidDataException();
         Buffer.BlockCopy(message, 2, frame, 0, size);
         return size;

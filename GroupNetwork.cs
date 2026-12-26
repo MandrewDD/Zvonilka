@@ -68,6 +68,7 @@ internal sealed class UdpHub
     }
     public void Probe(IPEndPoint target)
     {
+        NetworkLog.Add("udp host return probe " + NetworkLog.Address(target.Address));
         _ = Task.Run(async () =>
         {
             for (int i = 0; i < 12 && !token.IsCancellationRequested && !ports.ContainsKey(target); i++)
@@ -100,11 +101,14 @@ internal sealed class UdpHub
                     {
                         var port = new Port(this, ep);
                         if (ports.TryAdd(ep, port))
+                        {
+                            NetworkLog.Add("udp host matched probe");
                             _ = Task.Run(() =>
                             {
                                 try { accept(new UdpLink(port, true, offer, "UDP · DTLS")); }
-                                catch (Exception) { port.Close(); }
+                                catch (Exception ex) { NetworkLog.Add("udp host dtls " + NetworkLog.Error(ex)); port.Close(); }
                             });
+                        }
                     }
                     if (ports.ContainsKey(ep)) SendProbe(ep);
                 }
@@ -158,6 +162,7 @@ internal static class GroupNetwork
             .Concat(local).Distinct().Take(4).ToArray();
         if (ips.Length == 0) throw new InvalidOperationException("Нет доступного сетевого адаптера.");
         var offer = new Offer(room.Invite(ips[0]), ips, punch?.Candidates(v4) ?? Array.Empty<IPEndPoint>());
+        NetworkLog.Add($"host tcp={NetworkLog.Addresses(offer.Addresses)} udp={NetworkLog.Addresses(offer.Udp.Select(p => p.Address))} turn={online && TurnRoute.CanHost}");
         void Accept(IVoiceLink link) => call.Accept(link, room, token);
         var tcp = room.Serve(Accept, token);
         UdpHub? hub = punch == null ? null : new UdpHub(punch, offer, token);
@@ -191,8 +196,9 @@ internal static class GroupNetwork
     private static Room Listen(IPAddress? bind, int port, bool online)
     {
         try { return new Room(bind, port); }
-        catch (SocketException) when (online && bind == null)
+        catch (SocketException ex) when (online && bind == null)
         {
+            NetworkLog.Add($"tcp listener {NetworkLog.Error(ex)} loopback only");
             // A local port conflict must not prevent registration of a cloud room.
             return new Room(IPAddress.Loopback, 0);
         }
@@ -201,13 +207,18 @@ internal static class GroupNetwork
     private static Punch? TryPunch(IPAddress? bind = null)
     {
         try { return new Punch(bind); }
-        catch (Exception ex) when (ex is SocketException or NotSupportedException) { return null; }
+        catch (Exception ex) when (ex is SocketException or NotSupportedException)
+        { NetworkLog.Add("udp bind " + NetworkLog.Error(ex)); return null; }
     }
 
     private static async Task Discover(Punch punch, CancellationToken token)
     {
-        try { await Task.Run(() => punch.Discover(token)); }
-        catch (SocketException) { token.ThrowIfCancellationRequested(); }
+        try
+        {
+            await Task.Run(() => punch.Discover(token));
+            NetworkLog.Add("stun " + (punch.External == null ? "no reply" : "mapped"));
+        }
+        catch (SocketException ex) { NetworkLog.Add("stun " + NetworkLog.Error(ex)); token.ThrowIfCancellationRequested(); }
     }
 
     private static async Task Standby(Conference call, Offer offer, UdpHub? hub, Action<IVoiceLink> accept, CancellationToken token, bool turn = false)
@@ -259,6 +270,7 @@ internal static class GroupNetwork
         bool preferTls = false, bool skipTurn = false, Action<IPEndPoint>? directProbe = null)
     {
         bool directOnly = directProbe != null;
+        NetworkLog.Add($"connect probe={directOnly} relayOnly={relayOnly} tcp={NetworkLog.Addresses(offer.Addresses)} udp={NetworkLog.Addresses(offer.Udp.Select(p => p.Address))}");
         if (!directOnly && online && TurnRoute.Enabled && !skipTurn && TurnRoute.PreferTurn)
         {
             var firstChoice = await TurnRoute.TryGuest(offer, preferTls, token);
@@ -290,10 +302,16 @@ internal static class GroupNetwork
             {
                 var done = await Task.WhenAny(attempts);
                 attempts.Remove(done);
-                try { return await done; }
+                try
+                {
+                    var result = await done;
+                    NetworkLog.Add($"selected {result.Protocol} probe={directOnly}");
+                    return result;
+                }
                 catch (Exception) { token.ThrowIfCancellationRequested(); }
             }
             if (paired == null) throw new IOException("TCP unavailable");
+            NetworkLog.Add("trying wss");
             var relay = await paired ?? throw new IOException("Relay unavailable");
             await relay.Signal(offer.RelayRequest, token);
             return await relay.Secure(offer, false, token);
@@ -329,11 +347,22 @@ internal static class GroupNetwork
             try
             {
                 var socket = await paired;
-                if (socket != null) await socket.Signal(offer.Reply(punch.External), token);
+                if (socket != null)
+                {
+                    await socket.Signal(offer.Reply(punch.External), token);
+                    NetworkLog.Add("udp return address sent");
+                }
             }
-            catch (Exception) { /* Direct UDP can still work without signalling. */ }
+            catch (Exception ex) { NetworkLog.Add("udp signalling " + NetworkLog.Error(ex)); }
         }
-        return await udp;
+        try { return await udp; }
+        catch (Exception ex)
+        {
+            string reason = token.IsCancellationRequested ? "cancelled" :
+                probes.IsCancellationRequested ? "timeout" : NetworkLog.Error(ex);
+            NetworkLog.Add($"udp sent={punch.Sent} peerReply={punch.PeerDetected} stage={(punch.PeerDetected ? "dtls" : "probe")} {reason}");
+            throw;
+        }
     }
 
     private static async Task Discard<T>(Task<T> task) where T : IDisposable?
@@ -346,6 +375,6 @@ internal static class GroupNetwork
         var socket = await Relay.Open(offer, false, token, group: true);
         if (socket == null) return null;
         try { await socket.WaitPair(false, token); return socket; }
-        catch (Exception) { socket.Dispose(); return null; }
+        catch (Exception ex) { NetworkLog.Add("wss pairing " + NetworkLog.Error(ex)); socket.Dispose(); return null; }
     }
 }

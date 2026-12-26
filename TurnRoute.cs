@@ -28,7 +28,11 @@ internal static class TurnRoute
             limit.CancelAfter(11000);
             return await Negotiate(pair, offer, false, tls || ForceTls, limit.Token);
         }
-        catch (Exception) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            NetworkLog.Add("turn " + (limit.IsCancellationRequested ? "timeout" : NetworkLog.Error(ex)));
+            return null;
+        }
     }
 
     internal static async Task<IVoiceLink> Negotiate(Relay pair, Offer offer, bool hosting, bool tls, CancellationToken token)

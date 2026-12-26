@@ -16,6 +16,7 @@ internal sealed class Punch : IDisposable
     private volatile IPEndPoint? reply;
     private bool transferred;
     public volatile bool PeerDetected;
+    internal int Sent { get; private set; }
     public IPEndPoint? External { get; private set; }
     internal int Port => ((IPEndPoint)socket.LocalEndPoint).Port;
 
@@ -96,7 +97,7 @@ internal sealed class Punch : IDisposable
 
     private void TrySend(byte[] data, IPEndPoint address)
     {
-        try { socket.SendTo(data, address); }
+        try { socket.SendTo(data, address); Sent++; }
         catch (SocketException) { }
     }
 

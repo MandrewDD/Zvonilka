@@ -17,28 +17,37 @@ internal static class Router
         .SelectMany(p => p.UnicastAddresses.Select(a => a.Address))
         .Where(Invitation.ValidAddress).Distinct().ToArray();
 
-    // Only lease the port while the room is waiting. Never replace an existing rule.
-    public static async Task MapAsync(Action<IPAddress?> report, CancellationToken token)
+    // Discovery is shared with the standalone test, which never creates mappings.
+    internal static async Task<(INatDevice, IPAddress)> Discover(CancellationToken token)
     {
         var found = new TaskCompletionSource<INatDevice>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Found(object sender, DeviceEventArgs e) => found.TrySetResult(e.Device);
+        NatUtility.DeviceFound += Found;
         try
         {
-            NatUtility.DeviceFound += Found;
-            try
-            {
-                NatUtility.StartDiscovery(NatProtocol.Upnp);
-                if (await Task.WhenAny(found.Task, Task.Delay(4000, token)) != found.Task)
-                    throw new TimeoutException();
-            }
-            finally
-            {
-                NatUtility.DeviceFound -= Found;
-                NatUtility.StopDiscovery();
-            }
+            NatUtility.StartDiscovery(NatProtocol.Upnp);
+            if (await Task.WhenAny(found.Task, Task.Delay(4000, token)) != found.Task)
+                throw new TimeoutException();
+        }
+        finally
+        {
+            NatUtility.DeviceFound -= Found;
+            NatUtility.StopDiscovery();
+        }
+        var router = await found.Task;
+        var external = router.GetExternalIPAsync();
+        if (await Task.WhenAny(external, Task.Delay(4000, token)) != external) throw new TimeoutException();
+        var address = await external;
+        NetworkLog.Add("upnp wan=" + NetworkLog.Address(address));
+        return (router, address);
+    }
 
-            var router = await found.Task;
-            var address = await router.GetExternalIPAsync();
+    // Only lease the port while the room is waiting. Never replace an existing rule.
+    public static async Task MapAsync(Action<IPAddress?> report, CancellationToken token)
+    {
+        try
+        {
+            var (router, address) = await Discover(token);
             if (!Invitation.IsPublic(address))
             {
                 report(null);
@@ -48,6 +57,7 @@ internal static class Router
             try
             {
                 await router.GetSpecificMappingAsync(Protocol.Tcp, Invitation.Port);
+                NetworkLog.Add("upnp tcp port already in use");
                 report(null);
                 return;
             }
@@ -58,14 +68,16 @@ internal static class Router
                 new Mapping(Protocol.Tcp, Invitation.Port, Invitation.Port, 600, "Zvonilka"));
             try
             {
+                NetworkLog.Add("upnp tcp mapped");
                 report(address);
                 await Task.Delay(Timeout.Infinite, token);
             }
             finally { await router.DeletePortMapAsync(mapping); }
         }
         catch (Exception) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception ex)
         {
+            NetworkLog.Add("upnp " + NetworkLog.Error(ex));
             report(null);
         }
     }

@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? session;
     private Conference? call;
     private bool closing, installing, settings, capturing, selecting, leaving, copied;
+    private bool checking;
     private int test;
     private DateTime testEnd, noticeUntil;
     private string notice = "";
@@ -135,6 +136,47 @@ public partial class MainWindow : Window
         Internet.IsEnabled = session == null;
         Forward.IsEnabled = session == null && options.Internet;
         TurnFirst.IsEnabled = session == null && options.Internet;
+        NetworkCheck.IsEnabled = session == null && !checking;
+    }
+    private async void NetworkClick(object sender, RoutedEventArgs e)
+    {
+        if (session != null || checking) return;
+        checking = true;
+        StopTest();
+        TestInput.IsEnabled = TestOutput.IsEnabled = false;
+        NetworkCheck.IsEnabled = false;
+        Home.IsEnabled = false;
+        ReportHint.Text = "Проверяем сеть… До 36 секунд.";
+        try
+        {
+            ReportHint.Text = await Task.Run(NetworkTest.Run)
+                ? "WebSocket передал данные в обе стороны. Подробности в отчёте."
+                : "Тест WebSocket не пройден. Подробности в отчёте.";
+        }
+        catch (Exception ex)
+        {
+            NetworkLog.Add(NetworkLog.Error(ex));
+            ReportHint.Text = "Не удалось завершить проверку.";
+        }
+        finally
+        {
+            checking = false;
+            TestInput.IsEnabled = TestOutput.IsEnabled = true;
+            Home.IsEnabled = NetworkCheck.IsEnabled = true;
+            Status.Text = "";
+        }
+    }
+
+    private void ReportClick(object sender, RoutedEventArgs e)
+    {
+        string report = NetworkLog.Report();
+        if (report.Length == 0) { ReportHint.Text = "Сначала совершите звонок или проверьте сеть."; return; }
+        try
+        {
+            Clipboard.SetText(report + (call == null ? "" : Environment.NewLine + call.AudioStats));
+            ReportHint.Text = "Отчёт скопирован.";
+        }
+        catch (ExternalException) { ReportHint.Text = "Буфер обмена занят. Попробуйте ещё раз."; }
     }
     private void SettingsClick(object sender, RoutedEventArgs e)
     {
@@ -142,6 +184,7 @@ public partial class MainWindow : Window
         CancelKey();
         StopTest();
         settings = !settings;
+        if (checking && !settings) Status.Text = "Идёт проверка сети…";
         if (settings)
         {
             selecting = true;
@@ -356,7 +399,9 @@ public partial class MainWindow : Window
     }
     private async Task StartAsync(Offer? offer)
     {
-        if (session != null) return;
+        if (session != null || checking) return;
+        NetworkLog.Start(offer == null ? "host" : "guest");
+        ReportHint.Text = "";
         SaveOptions();
         using var current = new CancellationTokenSource();
         TurnRoute.PreferTurn = options.Internet && TurnFirst.IsChecked == true;
@@ -386,6 +431,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            NetworkLog.Add(active.AudioStats);
             meterTick.Stop();
             sound.CloseDevices();
             call = null; session = null;

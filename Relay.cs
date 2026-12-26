@@ -20,8 +20,11 @@ internal sealed class Relay : DatagramTransport, IDisposable
     private Task<(WebSocketMessageType Kind, int Size)>? pending;
     private int closed;
     private bool transferred;
-
-    private Relay() { }
+    private readonly string label;
+    private int sent, received, sentBytes, receivedBytes, lastRead = Environment.TickCount;
+    private Relay(bool host, bool turn) =>
+        label = $"wss#{NetworkLog.Next()} {(host ? "host" : "guest")}{(turn ? "/turn" : "")}";
+    internal string Traffic => $"{label} tx={sent}/{sentBytes}B rx={received}/{receivedBytes}B idle={unchecked((uint)(Environment.TickCount - lastRead))}ms";
 
     internal static string GroupOrigin = Environment.GetEnvironmentVariable("ZVONILKA_GROUPS") ??
         "wss://zvonilka-groups.moseenkowam.workers.dev";
@@ -37,12 +40,12 @@ internal sealed class Relay : DatagramTransport, IDisposable
         string channel = turn ? offer.TurnRoomId : offer.RoomId;
         try
         {
-            try { return await Connect(url, channel, timeout.Token).ConfigureAwait(false); }
+            try { return await Connect(url, channel, timeout.Token, host, turn).ConfigureAwait(false); }
             catch (WebSocketException ex) when (Status(ex) is 404 or >= 500)
             {
                 // An edge may briefly return an error while a new deployment propagates.
                 await Task.Delay(450, timeout.Token).ConfigureAwait(false);
-                return await Connect(url, channel, timeout.Token).ConfigureAwait(false);
+                return await Connect(url, channel, timeout.Token, host, turn).ConfigureAwait(false);
             }
         }
         catch (Exception) when (!diagnostic) { return null; }
@@ -51,19 +54,21 @@ internal sealed class Relay : DatagramTransport, IDisposable
     internal static int Status(WebSocketException ex) =>
         ex.InnerException is WebException { Response: HttpWebResponse response } ? (int)response.StatusCode : 0;
 
-    private static async Task<Relay> Connect(Uri url, string roomId, CancellationToken token)
+    private static async Task<Relay> Connect(Uri url, string roomId, CancellationToken token, bool host, bool turn)
     {
-        var channel = new Relay();
+        var channel = new Relay(host, turn);
         try
         {
             channel.ws.Options.AddSubProtocol(roomId);
             channel.ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
             await channel.ws.ConnectAsync(url, token).ConfigureAwait(false);
             if (channel.ws.SubProtocol != roomId) throw new IOException();
+            NetworkLog.Add(channel.label + " open");
             return channel;
         }
-        catch
+        catch (Exception ex)
         {
+            NetworkLog.Add(channel.label + " open failed " + NetworkLog.Error(ex));
             channel.Close();
             throw;
         }
@@ -77,9 +82,17 @@ internal sealed class Relay : DatagramTransport, IDisposable
             if (count >= readBuffer.Length) throw new InvalidDataException();
             var space = new ArraySegment<byte>(readBuffer, count, readBuffer.Length - count);
             var result = await ws.ReceiveAsync(space, token).ConfigureAwait(false);
-            if (result.MessageType == WebSocketMessageType.Close) throw new EndOfStreamException();
+            if (result.MessageType == WebSocketMessageType.Close)
+            {
+                NetworkLog.Add($"{Traffic} remote-close code={(int?)result.CloseStatus}");
+                throw new EndOfStreamException();
+            }
             count += result.Count;
-            if (result.EndOfMessage) return (result.MessageType, count);
+            if (!result.EndOfMessage) continue;
+            lastRead = Environment.TickCount;
+            received++;
+            receivedBytes += count;
+            return (result.MessageType, count);
         }
     }
 
@@ -89,6 +102,8 @@ internal sealed class Relay : DatagramTransport, IDisposable
         limit.CancelAfter(3000);
         await ws.SendAsync(new ArraySegment<byte>(Encoding.ASCII.GetBytes(message)),
             WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
+        sent++;
+        sentBytes += message.Length;
     }
 
     internal async Task WaitPair(bool host, CancellationToken token)
@@ -106,7 +121,7 @@ internal sealed class Relay : DatagramTransport, IDisposable
             var signal = await message;
             if (signal.Kind != WebSocketMessageType.Text) throw new InvalidDataException();
             string text = Encoding.ASCII.GetString(readBuffer, 0, signal.Size);
-            if (text == "ready") return;
+            if (text == "ready") { NetworkLog.Add(label + " paired"); return; }
             if (text != "pong" || !host) throw new IOException();
             limit.CancelAfter(Timeout.Infinite);
         }
@@ -140,6 +155,7 @@ internal sealed class Relay : DatagramTransport, IDisposable
         var link = await Task.Run(() => new UdpLink(this, host, offer, "Cloudflare · DTLS")).ConfigureAwait(false);
         limit.Token.ThrowIfCancellationRequested();
         transferred = true;
+        NetworkLog.Add(Traffic + " DTLS ready");
         return link;
     }
 
@@ -152,10 +168,13 @@ internal sealed class Relay : DatagramTransport, IDisposable
         {
             var sending = ws.SendAsync(new ArraySegment<byte>(data, offset, count),
                 WebSocketMessageType.Binary, true, CancellationToken.None);
-            if (!sending.Wait(3000)) { Close(); throw new IOException("Relay timeout"); }
+            if (!sending.Wait(3000)) { NetworkLog.Add(Traffic + " send-timeout"); Close(); throw new IOException("Relay timeout"); }
+            sent++;
+            sentBytes += count;
         }
         catch (Exception e) when (e is WebSocketException or AggregateException or InvalidOperationException)
         {
+            if (closed == 0) NetworkLog.Add(Traffic + " send " + NetworkLog.Error(e));
             throw new IOException("Relay disconnected", e);
         }
     }
@@ -166,19 +185,28 @@ internal sealed class Relay : DatagramTransport, IDisposable
         try
         {
             pending ??= ReadMessage(CancellationToken.None);
-            if (!pending.Wait(waitMillis == 0 ? Timeout.Infinite : waitMillis)) return -1;
+            if (!pending.Wait(waitMillis == 0 ? Timeout.Infinite : waitMillis))
+            {
+                NetworkLog.Add($"{Traffic} read-timeout {waitMillis}ms state={ws.State}");
+                return -1;
+            }
             var message = pending.Result;
             pending = null;
             if (message.Kind != WebSocketMessageType.Binary || message.Size > count) throw new InvalidDataException();
             Buffer.BlockCopy(readBuffer, 0, data, offset, message.Size);
             return message.Size;
         }
-        catch (AggregateException e) { throw new IOException("Relay disconnected", e); }
+        catch (AggregateException e)
+        {
+            if (closed == 0) NetworkLog.Add(Traffic + " receive " + NetworkLog.Error(e));
+            throw new IOException("Relay disconnected", e);
+        }
     }
 
     public void Close()
     {
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        if (transferred) NetworkLog.Add(Traffic + " local-close");
         ws.Abort();
         ws.Dispose();
     }

@@ -49,19 +49,32 @@ internal sealed class Connection : IVoiceLink
     public static Connection Join(Invitation invite, CancellationToken token, int port = Invitation.Port, int timeoutMs = 10000)
     {
         var client = new TcpClient(invite.Address.AddressFamily);
+        var label = $"tcp#{NetworkLog.Next()} {NetworkLog.Address(invite.Address)}";
+        string stage = "connect";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             using var cancel = token.Register(client.Close);
             using var timeout = new Timer(_ => client.Close(), null, timeoutMs, Timeout.Infinite);
             client.Connect(invite.Address, port);
+            stage = "tls";
             var call = new Connection(client, (_, certificate, _, _) => certificate != null &&
                 Invitation.Fingerprint(certificate.GetRawCertData()).SequenceEqual(invite.Pin));
             call.Stream.AuthenticateAsClient("zvonilka.local", null, SslProtocols.None, false);
+            stage = "room";
             call.Stream.Write(invite.Ticket, 0, invite.Ticket.Length);
             if (call.Stream.ReadByte() != 1) throw new AuthenticationException();
+            NetworkLog.Add($"{label} ready {watch.ElapsedMilliseconds}ms");
             return call;
         }
-        catch { client.Close(); throw; }
+        catch (Exception ex)
+        {
+            client.Close();
+            string reason = token.IsCancellationRequested ? "cancelled" :
+                watch.ElapsedMilliseconds >= timeoutMs - 10 ? "timeout" : NetworkLog.Error(ex);
+            NetworkLog.Add($"{label} {stage} {reason} {watch.ElapsedMilliseconds}ms");
+            throw;
+        }
     }
 
     internal static Connection Accept(TcpClient client, X509Certificate2 certificate, byte[] ticket)
@@ -148,7 +161,7 @@ internal sealed class Room : IDisposable
                         link = Connection.Accept(client, certificate, ticket);
                     accept(link);
                 }
-                catch (Exception) { client.Close(); }
+                catch (Exception ex) { NetworkLog.Add("tcp incoming " + NetworkLog.Error(ex)); client.Close(); }
                 finally { slots.Release(); }
             });
         }
