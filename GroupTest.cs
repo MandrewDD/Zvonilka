@@ -10,6 +10,133 @@ namespace Zvonilka;
 
 internal static class GroupTest
 {
+    internal static async Task Ice()
+    {
+        using var limit = new CancellationTokenSource(25000);
+        var token = limit.Token;
+        using var room = new Room(IPAddress.Loopback, 0);
+        var o = new Offer(room.Invite(IPAddress.Loopback), Array.Empty<IPAddress>(), Array.Empty<IPEndPoint>());
+        using var pair = await Relay.Open(o, true, token, true, true, ice: true) ?? throw new Exception("ice standby");
+        var accept = Task.Run(async () =>
+        {
+            await pair.WaitPair(true, token);
+            return await IceRoute.Negotiate(pair, o, true, token);
+        });
+        var dial = GroupNetwork.Connect(o, true, token, skipTcp: true);
+        await Task.WhenAll(accept, dial);
+        using var host = await accept;
+        using var guest = await dial;
+        if (host.Protocol != IceRoute.Protocol || guest.Protocol != IceRoute.Protocol) throw new Exception("wrong ICE path");
+        using var a = new Voice(host);
+        using var b = new Voice(guest);
+        var pcm = Enumerable.Range(0, 960).Select(i => (short)(7500 * Math.Sin(i * .08))).ToArray();
+        var output = new short[960];
+        for (int i = 0; i < 120; i++)
+        {
+            a.Send(pcm);
+            b.Send(pcm);
+            if (!a.Receive(output) || output.Max() < 300 || !b.Receive(output) || output.Max() < 300)
+                throw new Exception("missing ICE audio");
+            await Task.Delay(20, token);
+        }
+        Console.Error.WriteLine("OK ICE, DTLS, 120 bidirectional Opus frames");
+    }
+    internal static async Task IceFallback()
+    {
+        // No ICE listener, no direct endpoints and no TURN. ICE must time out
+        // independently, leaving the already paired WebSocket usable.
+        using var limit = new CancellationTokenSource(24000);
+        using var host = new Conference("Test", true);
+        using var guest = new Conference("Guest", false) { FirstCheckMs = 30000 };
+        var token = limit.Token;
+        var serving = host.Run(null, true, token, IPAddress.Loopback, 0);
+        Task joining = Task.CompletedTask;
+        try
+        {
+            await Until(() => host.Invite != null && host.Waiting > 0, "host without ICE", token);
+            var offer = new Offer(host.Invite!.Tcp, Array.Empty<IPAddress>(), Array.Empty<IPEndPoint>());
+            joining = Task.Run(() => guest.Run(offer, true, token, skipTcp: true));
+            await Until(() => guest.ViaRelay && guest.Status == "", "WebSocket after ICE timeout", token);
+            if (!NetworkLog.Report().Contains("ice guest timeout")) throw new Exception("ICE was not attempted");
+            using var codec = Silence.CreateEncoder();
+            var pcm = Enumerable.Range(0, 960).Select(i => (short)(5200 * Math.Sin(i * .11))).ToArray();
+            var buf = new byte[400];
+            guest.SetMuted(false);
+            host.SetMuted(false);
+            for (int i = 0; i < 25; i++)
+            {
+                int length = codec.Encode(pcm, 960, buf, buf.Length);
+                guest.SendAudio(buf, length);
+                host.SendAudio(buf, length);
+                await Task.Delay(20, token);
+            }
+            await Until(() => host.Received >= 20 && guest.Received >= 20, "two-way fallback audio", token);
+            if (guest.Reconnects != 0) throw new Exception("unexpected rejoin");
+        }
+        finally
+        {
+            limit.Cancel();
+            await Task.WhenAny(Task.WhenAll(serving, joining), Task.Delay(2500));
+        }
+    }
+
+    internal static async Task IceRoom()
+    {
+        using var limit = new CancellationTokenSource(40000);
+        var token = limit.Token;
+        using var host = new Conference("Creator", true) { TestIceListener = true };
+        using var first = new Conference("Initial", false);
+        using var second = new Conference("Upgrade", false) { TestStartViaCloud = true, FirstCheckMs = 1100 };
+        var runs = new List<Task>();
+        try
+        {
+            runs.Add(host.Run(null, true, token, IPAddress.Loopback, 0));
+            await Until(() => host.Invite != null && host.Waiting > 0, "host standby", token);
+            // Do not give either guest a legacy direct address.
+            var offer = new Offer(host.Invite!.Tcp, Array.Empty<IPAddress>(), Array.Empty<IPEndPoint>());
+            if (!TurnRoute.Enabled)
+            {
+                runs.Add(Task.Run(() => first.Run(offer, true, token, skipTcp: true)));
+                await Until(() => first.Me.Channel == RouteInfo.Ice, "room via ICE", token);
+            }
+            runs.Add(Task.Run(() => second.Run(offer, true, token, skipTcp: true)));
+            await Until(() => (TurnRoute.Enabled ? second.ViaTurn : second.ViaRelay) && second.Status == "", "cloud", token);
+            string original = second.Route;
+            await Until(() => second.Me.Channel == RouteInfo.Ice && second.Route == IceRoute.Protocol &&
+                host.People.Any(p => p.Id == second.Me.Id && p.Channel == RouteInfo.Ice), "ICE upgrade", token);
+            if (!TurnRoute.Enabled)
+                await Until(() => first.People.Any(p => p.Id == second.Me.Id && p.Channel == RouteInfo.Ice), "ICE roster", token);
+            using var codec = Silence.CreateEncoder();
+            var tone = Enumerable.Range(0, 960).Select(i => (short)(6200 * Math.Sin(i * .11))).ToArray();
+            var buf = new byte[400];
+            async Task Verify()
+            {
+                int a = host.Received, b = second.Received;
+                host.SetMuted(false);
+                second.SetMuted(false);
+                for (int i = 0; i < 25; i++)
+                {
+                    int len = codec.Encode(tone, 960, buf, buf.Length);
+                    host.SendAudio(buf, len);
+                    second.SendAudio(buf, len);
+                    await Task.Delay(20, token);
+                }
+                await Until(() => host.Received >= a + 20 && second.Received >= b + 20, "two-way audio", token);
+            }
+            await Verify();
+            second.DropMediaForTest();
+            await Until(() => second.Route == original && second.Me.Channel != RouteInfo.Ice, "cloud recovery", token);
+            await Verify();
+            if (second.Reconnects != 0 || first.Reconnects != 0) throw new Exception("reconnect");
+            Console.Error.WriteLine("OK ICE recovered to " + original + " without rejoin");
+        }
+        finally
+        {
+            limit.Cancel();
+            await Task.WhenAny(Task.WhenAll(runs), Task.Delay(3000));
+        }
+    }
+
     internal static async Task TestRoutes()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(65));

@@ -172,6 +172,8 @@ internal static class GroupNetwork
         {
             _ = Standby(call, offer, hub, Accept, token);
             _ = Standby(call, offer, hub, Accept, token);
+            if ((bind == null || call.TestIceListener) && !simulateBlocked)
+                _ = Standby(call, offer, hub, Accept, token, ice: true);
             if (TurnRoute.CanHost)
             {
                 // Accept a burst of guests without waiting for a new WebSocket per join.
@@ -221,7 +223,7 @@ internal static class GroupNetwork
         catch (SocketException ex) { NetworkLog.Add("stun " + NetworkLog.Error(ex)); token.ThrowIfCancellationRequested(); }
     }
 
-    private static async Task Standby(Conference call, Offer offer, UdpHub? hub, Action<IVoiceLink> accept, CancellationToken token, bool turn = false)
+    private static async Task Standby(Conference call, Offer offer, UdpHub? hub, Action<IVoiceLink> accept, CancellationToken token, bool turn = false, bool ice = false)
     {
         int pause = 500;
         while (!token.IsCancellationRequested)
@@ -229,10 +231,10 @@ internal static class GroupNetwork
             Relay? socket = null;
             try
             {
-                socket = await Relay.Open(offer, true, token, group: true, turn: turn) ?? throw new IOException();
-                if (!turn) Interlocked.Increment(ref call.Waiting);
+                socket = await Relay.Open(offer, true, token, group: true, turn: turn, ice: ice) ?? throw new IOException();
+                if (!turn && !ice) Interlocked.Increment(ref call.Waiting);
                 try { await socket.WaitPair(true, token); }
-                finally { if (!turn) Interlocked.Decrement(ref call.Waiting); }
+                finally { if (!turn && !ice) Interlocked.Decrement(ref call.Waiting); }
                 _ = Handle(socket);
                 socket = null;
                 pause = 500;
@@ -251,14 +253,15 @@ internal static class GroupNetwork
             using (pair)
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                limit.CancelAfter(22000);
+                limit.CancelAfter(ice ? 6500 : 22000);
                 try
                 {
                     Action<IPEndPoint>? probe = hub == null ? null : hub.Probe;
-                    if (turn) accept(await TurnRoute.Negotiate(pair, offer, true, false, limit.Token));
+                    if (ice) accept(await IceRoute.Negotiate(pair, offer, true, limit.Token));
+                    else if (turn) accept(await TurnRoute.Negotiate(pair, offer, true, false, limit.Token));
                     else accept(await pair.Listen(offer, null, limit.Token, probe));
                 }
-                catch (Exception) { }
+                catch (Exception ex) { if (ice) NetworkLog.Add("ice host " + NetworkLog.Error(ex)); }
             }
         }
     }
@@ -267,7 +270,8 @@ internal static class GroupNetwork
     // shared by address exchange and fallback, independently of TURN signalling.
     internal static async Task<IVoiceLink> Connect(Offer offer, bool online, CancellationToken token,
         int port = Invitation.Port, bool skipTcp = false, bool relayOnly = false, bool localTest = false,
-        bool preferTls = false, bool skipTurn = false, Action<IPEndPoint>? directProbe = null)
+        bool preferTls = false, bool skipTurn = false, Action<IPEndPoint>? directProbe = null,
+        PeerPipe? control = null)
     {
         bool directOnly = directProbe != null;
         NetworkLog.Add($"connect probe={directOnly} relayOnly={relayOnly} tcp={NetworkLog.Addresses(offer.Addresses)} udp={NetworkLog.Addresses(offer.Udp.Select(p => p.Address))}");
@@ -294,6 +298,11 @@ internal static class GroupNetwork
                 if (!directOnly) paired = Pair(offer, udp || attempts.Count > 0, stop);
                 if (udp)
                     attempts.Add(DirectUdp(offer, paired, localTest, stop, directProbe));
+                if (!relayOnly && !localTest && !TurnRoute.PreferTurn)
+                {
+                    if (!directOnly) attempts.Add(IceRoute.Connect(offer, stop));
+                    else if (control?.SupportsIce == true) attempts.Add(control.RetryIce(offer, stop));
+                }
                 if (!directOnly && TurnRoute.Enabled && !skipTurn)
                     attempts.Add(Turn(offer, preferTls, attempts.Count > 0, stop));
             }

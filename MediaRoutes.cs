@@ -17,7 +17,8 @@ internal sealed class RouteInfo
     internal static readonly RouteInfo TurnUdp = new(4, "TURN · UDP");
     internal static readonly RouteInfo TurnTls = new(5, "TURN · TLS");
     internal static readonly RouteInfo WebSocket = new(6, "WebSocket");
-    private static readonly RouteInfo[] Known = { Unknown, Host, Tcp, Udp, TurnUdp, TurnTls, WebSocket };
+    internal static readonly RouteInfo Ice = new(8, "Напрямую · ICE UDP");
+    private static readonly RouteInfo[] Known = { Unknown, Host, Tcp, Udp, TurnUdp, TurnTls, WebSocket, Unknown, Ice };
     internal readonly byte Code;
     internal readonly string Text;
     internal readonly Guid Via;
@@ -28,6 +29,7 @@ internal sealed class RouteInfo
     internal static RouteInfo From(string protocol) => protocol switch
     {
         "UDP · DTLS" => Udp,
+        IceRoute.Protocol => Ice,
         "TCP · TLS" => Tcp,
         "TURN UDP 3478 · DTLS" => TurnUdp,
         "TURN TLS 443 · DTLS" => TurnTls,
@@ -72,6 +74,7 @@ internal sealed partial class Conference
     internal int FirstCheckMs = 4500;
     internal int PathChanges;
     internal bool TestStartViaCloud;
+    internal bool TestIceListener;
 
     // An optional suffix keeps the original room roster readable by 0.5.3.
     private void WriteRoutes(BinaryWriter w, PeerPipe[] peers)
@@ -109,6 +112,7 @@ internal sealed partial class Conference
             next[i].Channel = code == 7 ? RouteInfo.Through(next[via]) : RouteInfo.From(code);
         }
         var session = new Guid(r.ReadBytes(16));
+        source.SupportsIce = r.BaseStream.Position < r.BaseStream.Length && r.ReadByte() == 1;
         if (source.RemoteSession.TrySetResult(session))
             Interlocked.Exchange(ref clockOffset, elapsed - roomClock.ElapsedMilliseconds);
         if (internet && AllowForwarding && !source.Cloud && !source.CanHelp)
@@ -135,7 +139,8 @@ internal sealed partial class Conference
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                         timeout.CancelAfter(7500);
                         var candidate = await GroupNetwork.Connect(offer, true, timeout.Token, port, skipTcp,
-                            localTest: localTest, directProbe: ep => primary.Post(AddressMessage(ProbeAddress, Guid.Empty, ep)));
+                            localTest: localTest, directProbe: ep => primary.Post(AddressMessage(ProbeAddress, Guid.Empty, ep)),
+                            control: primary);
                         _ = Task.Run(() => StartUpgrade(primary, candidate, offer, session, null));
                         // A successful TLS handshake can still lead to a poor media path.
                         await Task.Delay(5500, token);
@@ -176,7 +181,7 @@ internal sealed partial class Conference
         var primary = links.FirstOrDefault(p => p.Session == session);
         if (primary == null || !primary.Cloud || (expected != null && expected != primary)) return;
         var route = RouteInfo.From(candidate.Protocol);
-        if (via == null && route != RouteInfo.Tcp && route != RouteInfo.Udp) return;
+        if (via == null && route != RouteInfo.Tcp && route != RouteInfo.Udp && route != RouteInfo.Ice) return;
         PeerPipe.SendOne(candidate, new[] { Proof }.Concat(room.Prove(hello.Skip(17).ToArray())).ToArray());
         RunMedia(primary, candidate, via);
     }

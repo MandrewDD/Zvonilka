@@ -66,6 +66,7 @@ internal static class SelfTest
     public static void Run()
     {
         TestNetworkLog();
+        TestIceDescriptions();
         Task.Run(CheckUpdates).GetAwaiter().GetResult();
         TestMicrophone();
         TestVoiceMeter();
@@ -132,6 +133,24 @@ internal static class SelfTest
         using var cancel = new CancellationTokenSource(100);
         try { waiting.WaitForGuest(cancel.Token); Check(false); }
         catch (Exception) when (cancel.IsCancellationRequested) { }
+    }
+
+    private static void TestIceDescriptions()
+    {
+        const string credentials = "a=ice-ufrag:test\r\na=ice-pwd:abcdefghijklmnopqrstuv\r\n";
+        const string ipv6 = "a=candidate:1 1 UDP 100 2001:db8::1 51000 typ host\r\n";
+        const string ipv4 = "a=candidate:2 1 UDP 200 192.168.1.4 51001 typ srflx raddr 0.0.0.0 rport 0\r\n";
+        string normalized = IceTransport.Description(credentials + ipv6 + ipv4);
+        Check(normalized.Contains("2001:db8::1") && normalized.Contains("192.168.1.4"));
+        Check(IceTransport.Description(normalized) == normalized);
+        Check(RouteInfo.From(RouteInfo.Ice.Code) == RouteInfo.From(IceRoute.Protocol));
+        foreach (var invalid in new[] { ipv4, credentials + ipv4.Replace("192.168.1.4", "localhost"),
+            credentials + ipv6.Replace("51000", "0"), credentials + ipv6.Replace("UDP", "TCP"),
+            credentials + ipv4.Replace("192.168.1.4", "127.0.0.1"), credentials + ipv6 + "\0" })
+        {
+            try { IceTransport.Description(invalid); Check(false); }
+            catch (InvalidDataException) { }
+        }
     }
 
     private static void TestNetworkLog()

@@ -277,6 +277,7 @@ internal sealed partial class Conference : IDisposable
                 // A private session token binds a new media path to this connection.
                 long pos = ms.Position;
                 w.Write(peer.Session.ToByteArray());
+                w.Write((byte)(internet ? 1 : 0)); // ICE signalling over the existing link
                 peer.Post(ms.ToArray());
                 ms.SetLength(pos);
             }
@@ -319,7 +320,7 @@ internal sealed partial class Conference : IDisposable
                     // A route can complete TLS but fail during the room greeting.
                     // Periodically bypass direct routes to avoid picking it forever.
                     using var link = await GroupNetwork.Connect(offer, online, token, port, skipTcp,
-                        relayOnly || (testing && TestStartViaCloud) || (online && failures % 3 == 1), testing, preferTls, skipTurn);
+                        relayOnly || TestStartViaCloud || (online && failures % 3 == 1), testing, preferTls, skipTurn);
                     if (token.IsCancellationRequested) return;
                     using var abort = token.Register(link.Abort);
                     byte[] challenge = Guid.NewGuid().ToByteArray();
@@ -530,6 +531,7 @@ internal sealed partial class Conference : IDisposable
             Status = "Создатель закрыл комнату."; Ended = true;
             throw new EndOfStreamException();
         }
+        else if (kind == IceSignal) HandleIce(source, data, off, n);
         else if (!RouteControl(source, data, off, n)) throw new InvalidDataException();
     }
     internal void DisconnectForTest() { foreach (var link in links) link.Abort(); }

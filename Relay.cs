@@ -22,13 +22,13 @@ internal sealed class Relay : DatagramTransport, IDisposable
     private bool transferred;
     private readonly string label;
     private int sent, received, sentBytes, receivedBytes, lastRead = Environment.TickCount;
-    private Relay(bool host, bool turn) =>
-        label = $"wss#{NetworkLog.Next()} {(host ? "host" : "guest")}{(turn ? "/turn" : "")}";
+    private Relay(bool host, bool turn, bool ice) =>
+        label = $"wss#{NetworkLog.Next()} {(host ? "host" : "guest")}{(ice ? "/ice" : turn ? "/turn" : "")}";
     internal string Traffic => $"{label} tx={sent}/{sentBytes}B rx={received}/{receivedBytes}B idle={unchecked((uint)(Environment.TickCount - lastRead))}ms";
 
     internal static string GroupOrigin = Environment.GetEnvironmentVariable("ZVONILKA_GROUPS") ??
         "wss://zvonilka-groups.moseenkowam.workers.dev";
-    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false, bool group = false, bool turn = false)
+    public static async Task<Relay?> Open(Offer offer, bool host, CancellationToken token, bool diagnostic = false, bool group = false, bool turn = false, bool ice = false)
     {
         if (!Uri.TryCreate(group ? GroupOrigin : Origin, UriKind.Absolute, out var origin) ||
             !(origin.Scheme == "wss" || (origin.Scheme == "ws" && origin.IsLoopback)) ||
@@ -37,15 +37,15 @@ internal sealed class Relay : DatagramTransport, IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(4800);
         var url = new Uri(origin, host ? "/v1/host" : "/v1/guest");
-        string channel = turn ? offer.TurnRoomId : offer.RoomId;
+        string channel = ice ? offer.IceRoomId : turn ? offer.TurnRoomId : offer.RoomId;
         try
         {
-            try { return await Connect(url, channel, timeout.Token, host, turn).ConfigureAwait(false); }
+            try { return await Connect(url, channel, timeout.Token, host, turn, ice).ConfigureAwait(false); }
             catch (WebSocketException ex) when (Status(ex) is 404 or >= 500)
             {
                 // An edge may briefly return an error while a new deployment propagates.
                 await Task.Delay(450, timeout.Token).ConfigureAwait(false);
-                return await Connect(url, channel, timeout.Token, host, turn).ConfigureAwait(false);
+                return await Connect(url, channel, timeout.Token, host, turn, ice).ConfigureAwait(false);
             }
         }
         catch (Exception) when (!diagnostic) { return null; }
@@ -54,9 +54,9 @@ internal sealed class Relay : DatagramTransport, IDisposable
     internal static int Status(WebSocketException ex) =>
         ex.InnerException is WebException { Response: HttpWebResponse response } ? (int)response.StatusCode : 0;
 
-    private static async Task<Relay> Connect(Uri url, string roomId, CancellationToken token, bool host, bool turn)
+    private static async Task<Relay> Connect(Uri url, string roomId, CancellationToken token, bool host, bool turn, bool ice)
     {
-        var channel = new Relay(host, turn);
+        var channel = new Relay(host, turn, ice);
         try
         {
             channel.ws.Options.AddSubProtocol(roomId);
