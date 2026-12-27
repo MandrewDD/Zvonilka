@@ -1,14 +1,14 @@
 //! Use the existing eframe message pump. All shell calls execute on the
 //! window thread. No references to the Rust App cross the Win32 boundary.
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::{
     Foundation::*,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 const TRAY: u32 = WM_APP + 183;
+const BACKGROUND: usize = 0x5A56;
 static RESTART: AtomicU32 = AtomicU32::new(0);
-static CLICK: AtomicBool = AtomicBool::new(false);
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut d = NOTIFYICONDATAW::default();
     d.cbSize = std::mem::size_of_val(&d) as _;
@@ -56,10 +56,22 @@ unsafe extern "system" fn callback(
     _: usize,
 ) -> isize {
     unsafe {
+        // Hidden windows do not get the WM_PAINT normally scheduled by
+        // winit. Drive the existing eframe update on the window thread.
+        if msg == WM_TIMER && w == BACKGROUND {
+            if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                KillTimer(hwnd, BACKGROUND);
+            } else {
+                PostMessageW(hwnd, WM_PAINT, 0, 0);
+            }
+            return 0;
+        }
+        if msg == WM_SIZE && w == SIZE_MINIMIZED as usize {
+            SetTimer(hwnd, BACKGROUND, 150, None);
+        }
         if msg == TRAY {
             match l as u32 {
-                WM_LBUTTONUP | NIN_BALLOONUSERCLICK => {
-                    CLICK.store(l as u32 == NIN_BALLOONUSERCLICK, Ordering::Relaxed);
+                WM_LBUTTONUP => {
                     restore(hwnd);
                 }
                 WM_RBUTTONUP => {
@@ -93,6 +105,7 @@ unsafe extern "system" fn callback(
             return 0;
         }
         if msg == WM_NCDESTROY {
+            KillTimer(hwnd, BACKGROUND);
             Shell_NotifyIconW(NIM_DELETE, &data(hwnd));
             RemoveWindowSubclass(hwnd, Some(callback), id);
         } else if msg != 0 && msg == RESTART.load(Ordering::Relaxed) && !install(hwnd) {
@@ -104,9 +117,27 @@ unsafe extern "system" fn callback(
 #[derive(Default)]
 pub struct Tray {
     hwnd: isize,
-    peer: Option<String>,
+    installed: bool,
+    interval: u32,
 }
 impl Tray {
+    // Keep push-to-talk responsive during calls and reduce work while idle.
+    pub fn background_rate(&mut self, in_call: bool) {
+        let hwnd = self.hwnd as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                self.interval = 0;
+                return;
+            }
+            let ms = if in_call { 16 } else { 200 };
+            if self.interval != ms && SetTimer(hwnd, BACKGROUND, ms, None) != 0 {
+                self.interval = ms;
+            }
+        }
+    }
     pub fn init(&mut self, cc: &eframe::CreationContext<'_>) {
         let Ok(handle) = cc.window_handle() else {
             return;
@@ -120,9 +151,8 @@ impl Tray {
                 RegisterWindowMessageW(windows_sys::w!("TaskbarCreated")),
                 Ordering::Relaxed,
             );
-            if SetWindowSubclass(hwnd, Some(callback), 1, 0) != 0 && install(hwnd) {
-                self.hwnd = hwnd as _;
-            }
+            self.hwnd = hwnd as _;
+            self.installed = SetWindowSubclass(hwnd, Some(callback), 1, 0) != 0 && install(hwnd);
         }
     }
     #[cfg(test)]
@@ -135,7 +165,7 @@ impl Tray {
         }
     }
     pub fn hide(&self) -> bool {
-        if self.hwnd == 0 {
+        if !self.installed {
             return false;
         }
         unsafe {
@@ -143,6 +173,9 @@ impl Tray {
             d.uFlags = NIF_TIP;
             wide(&mut d.szTip, "Звонилка");
             if Shell_NotifyIconW(NIM_MODIFY, &d) == 0 {
+                return false;
+            }
+            if SetTimer(self.hwnd as HWND, BACKGROUND, 150, None) == 0 {
                 return false;
             }
             ShowWindow(self.hwnd as HWND, SW_HIDE);
@@ -154,24 +187,14 @@ impl Tray {
             restore(self.hwnd as HWND)
         }
     }
-    pub fn clicked(&mut self) -> Option<String> {
-        if CLICK.swap(false, Ordering::Relaxed) {
-            self.peer.take()
-        } else {
-            None
-        }
-    }
-    pub fn notice(&mut self, peer: &str, name: &str) {
-        if self.hwnd == 0 {
-            return;
-        }
-        let mut d = data(self.hwnd as HWND);
-        d.uFlags = NIF_INFO;
-        d.dwInfoFlags = NIIF_NOSOUND | NIIF_INFO;
-        wide(&mut d.szInfoTitle, "Звонилка · Новое сообщение");
-        wide(&mut d.szInfo, name);
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) } != 0 {
-            self.peer = Some(peer.into())
-        }
+    pub fn focused(&self, ctx: &eframe::egui::Context) -> bool {
+        ctx.input(|i| i.focused)
+            && (self.hwnd == 0
+                || unsafe {
+                    let hwnd = self.hwnd as HWND;
+                    IsWindowVisible(hwnd) != 0
+                        && IsIconic(hwnd) == 0
+                        && GetForegroundWindow() == hwnd
+                })
     }
 }

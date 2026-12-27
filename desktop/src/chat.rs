@@ -42,7 +42,8 @@ fn load(id: &str) -> io::Result<Chat> {
 #[derive(Default)]
 pub struct Chats {
     pub state: Option<Chat>,
-    pub alerts: Vec<(String, String)>,
+    #[cfg(windows)]
+    pub alerts: crate::message_notice::Queue,
     search: Option<(String, String)>,
     context: HashMap<String, (&'static str, String, String)>,
     confirm: Option<(&'static str, String, String, bool)>,
@@ -58,6 +59,7 @@ impl Chats {
             self.context.clear();
             self.confirm = None;
             self.search = None;
+            #[cfg(windows)]
             self.alerts.clear();
             self.state = Some(load(me)?);
         }
@@ -79,14 +81,14 @@ impl Chats {
         let changed = next.merge(response);
         if changed {
             save(&next)?;
+            #[cfg(windows)]
             for l in next.lines.iter().filter(|l| l.unread && !l.deleted) {
                 if !state
                     .lines
                     .iter()
                     .any(|old| old.id == l.id && old.peer == l.peer && !old.mine)
-                    && !self.alerts.iter().any(|(id, _)| id == &l.peer)
                 {
-                    self.alerts.push((l.peer.clone(), l.name.clone()));
+                    self.alerts.enqueue(&l.peer, &l.name);
                 }
             }
         }
@@ -220,7 +222,11 @@ impl App {
             }
             top += 40.;
         }
-        if filter.is_empty() && !self.drawer && ui.input(|i| i.focused) && state.read(&id) {
+        #[cfg(windows)]
+        let focused = self.tray.focused(ui.ctx());
+        #[cfg(not(windows))]
+        let focused = ui.input(|i| i.focused);
+        if filter.is_empty() && !self.drawer && focused && state.read(&id) {
             let _ = save(state);
         }
         let context = chats.context.get(&id).cloned();

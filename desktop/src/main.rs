@@ -4,6 +4,8 @@ mod audio;
 mod avatars;
 mod chat;
 mod invitation;
+#[cfg(windows)]
+mod message_notice;
 mod paint;
 mod room;
 mod settings;
@@ -248,6 +250,11 @@ impl App {
         }
     }
     fn render_test(&mut self, ctx: &Context, out: PathBuf) {
+        #[cfg(all(test, windows))]
+        if std::env::var_os("ZV_TEST_NOTICE").is_some() {
+            self.notice_probe(ctx);
+            return;
+        }
         let captured = ctx.input(|i| {
             i.events.iter().find_map(|evt| {
                 if let Event::Screenshot { image, .. } = evt {
@@ -326,30 +333,6 @@ impl App {
 impl App {
     fn draw(&mut self, ctx: &Context) {
         self.account.poll(ctx, &self.prefs);
-        #[cfg(windows)]
-        {
-            if let Some(peer) = self.tray.clicked()
-                && self.account.signed()
-                && self.account.chats.unread(&peer)
-            {
-                self.account.selection = Some(peer);
-                self.drawer = false;
-                self.settings = false;
-                self.account.open = false;
-            }
-            for (peer, name) in self.account.chats.alerts.drain(..) {
-                if self.prefs.notify_chat
-                    && !self.prefs.quiet.contains(&peer)
-                    && !(self.account.selection.as_ref() == Some(&peer)
-                        && !self.settings
-                        && !self.account.open
-                        && !self.drawer
-                        && ctx.input(|i| i.focused))
-                {
-                    self.tray.notice(&peer, &name);
-                }
-            }
-        }
         let prev = self.prefs.clone();
         let was_capturing = self.editing_key;
         self.key(ctx);
@@ -400,6 +383,8 @@ impl App {
             }
         }
         self.tick_room(ctx);
+        #[cfg(windows)]
+        self.tray.background_rate(self.room.is_some());
         self.social_tick(ctx);
         CentralPanel::default()
             .frame(Frame::NONE.fill(paint::BG))
@@ -451,6 +436,8 @@ impl App {
                 }
             });
         self.social_dialogs(ctx);
+        #[cfg(windows)]
+        self.message_notices(ctx);
         if prev != self.prefs && !self.demo && self.prefs.save().is_err() {
             self.message("Не удалось сохранить настройки");
         }
