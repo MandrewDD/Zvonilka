@@ -750,3 +750,56 @@ fn saved_room_handoff_without_cloud() {
         group[0].status()
     );
 }
+
+#[test]
+fn radio_standby_reports_available_but_sends_no_voice() {
+    let (addr, stop) = rendezvous();
+    let policy = Policy {
+        mode: Mode::DirectOnly,
+        test_ws: Some(addr),
+        ..Default::default()
+    };
+    let host = Internet::open(None, "speaker", policy).unwrap();
+    let guest = Internet::open(Some(&host.link), "listener", policy).unwrap();
+    let input = host.input();
+    let output = guest.output();
+    let tone = std::array::from_fn(|i| {
+        ((5000. * ((i / 2) as f32 * 0.15708).sin()) as i16).to_le_bytes()[i % 2]
+    });
+    let started = Instant::now();
+    let wait = |ready: &dyn Fn() -> bool| {
+        while !ready() {
+            assert!(
+                started.elapsed() < Duration::from_secs(25),
+                "{}",
+                guest.report()
+            );
+            sleep(Duration::from_millis(20));
+        }
+    };
+    host.set_microphone(false, true);
+    wait(&|| {
+        guest
+            .participants()
+            .iter()
+            .any(|p| p.state.path.is_some() && !p.muted)
+    });
+    let before = guest.status().received;
+    for _ in 0..25 {
+        input.push(tone);
+        sleep(Duration::from_millis(20));
+    }
+    assert_eq!(guest.status().received, before);
+    host.set_microphone(false, false);
+    wait(&|| {
+        input.push(tone);
+        output.pop().is_some_and(|frame| {
+            frame
+                .chunks_exact(2)
+                .any(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs() > 800)
+        })
+    });
+    host.mute(true);
+    wait(&|| guest.participants().iter().any(|p| p.muted));
+    stop.cancel();
+}

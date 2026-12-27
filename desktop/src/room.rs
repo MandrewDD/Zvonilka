@@ -61,6 +61,7 @@ pub struct Room {
     pub mute: bool,
     pub deaf: bool,
     pub talking: bool,
+    pub spectrum: crate::spectrum::Spectrum,
     pub demo: bool,
     pub net: Option<Internet>,
     local: Option<Local>,
@@ -91,6 +92,7 @@ impl Room {
             mute: local.is_some(),
             deaf: false,
             talking: false,
+            spectrum: Default::default(),
             demo: local.is_none(),
             mic: None,
             speaker: None,
@@ -282,11 +284,20 @@ impl App {
         let radio = self.prefs.radio;
         room.talking =
             !room.mute && (!radio || (!self.editing_key && held(ctx, &self.prefs.hotkey)));
+        let now = ctx.input(|i| i.time);
         if room.demo {
-            if let Some(me) = room.members.iter_mut().find(|m| m.me) {
-                me.muted = !room.talking;
+            if !room.mute {
+                room.spectrum.feed(
+                    crate::spectrum::Levels::demo(if self.shot == 4 { 0.5 } else { now as f32 }),
+                    now,
+                    !room.talking,
+                );
             }
-            ctx.request_repaint_after(Duration::from_millis(75));
+            if let Some(me) = room.members.iter_mut().find(|m| m.me) {
+                me.muted = room.mute;
+                me.level = if room.talking { 0.6 } else { 0. };
+            }
+            ctx.request_repaint_after(Duration::from_millis(16));
             return;
         };
         if let Some(net) = &room.net {
@@ -387,7 +398,13 @@ impl App {
                 problem = Some("Микрофон недоступен");
             }
         }
+        if room.mute || !connected {
+            room.spectrum = Default::default();
+        }
         if let Some(mic) = &room.mic {
+            while let Ok(levels) = mic.preview.try_recv() {
+                room.spectrum.feed(levels, now, !room.talking)
+            }
             mic.enabled
                 .store(room.talking, std::sync::atomic::Ordering::Release);
         }
@@ -403,9 +420,13 @@ impl App {
             }
         }
         if let Some(net) = &room.net {
-            net.mute(!room.talking || !connected);
+            net.set_microphone(room.mute || !connected, !room.talking);
             let me = room.members.iter_mut().find(|m| m.me).unwrap();
-            me.muted = !room.talking;
+            me.muted = room.mute;
+            if !room.talking {
+                me.level = 0.;
+                me.bars = [0.; 5]
+            }
             if let Some(mic) = &room.mic {
                 while let Ok(block) = mic.frames.try_recv() {
                     if room.talking {
@@ -417,7 +438,7 @@ impl App {
                 let out = net.output();
                 while out.pop().is_some() {}
             }
-            ctx.request_repaint_after(Duration::from_millis(if connected { 24 } else { 100 }));
+            ctx.request_repaint_after(Duration::from_millis(if connected { 16 } else { 100 }));
             if let Some(msg) = problem {
                 self.message(msg);
             }
@@ -426,7 +447,11 @@ impl App {
         let Some(local) = &mut room.local else { return };
         let mine = usize::from(!local.host && connected);
         let me = &mut room.members[mine];
-        me.muted = !room.talking;
+        me.muted = room.mute;
+        if !room.talking {
+            me.level = 0.;
+            me.bars = [0.; 5]
+        }
         if let Some(mic) = &room.mic {
             while let Ok(block) = mic.frames.try_recv() {
                 if room.talking {
@@ -437,7 +462,7 @@ impl App {
         }
         let name = me.name.clone();
         let other = usize::from(local.host);
-        local.update(&name, !room.talking, |bytes| {
+        local.update(&name, room.mute, |bytes| {
             let Ok(data) = Block::try_from(bytes) else {
                 return;
             };

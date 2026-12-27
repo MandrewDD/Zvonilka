@@ -121,7 +121,7 @@ impl App {
         };
         let x = r.left();
         let w = r.width();
-        let back = rect(x, r.top() + 7., 30., 43.);
+        let back = rect(x, r.top(), CONTROL, CONTROL);
         if button(ui, "close-chat", back, Color32::TRANSPARENT)
             .on_hover_text("Назад")
             .clicked()
@@ -129,21 +129,21 @@ impl App {
             self.account.selection = None;
             return;
         }
-        icon(ui, "back", back.center(), 16., LIGHT);
+        icon(ui, "back", back.center(), 16., INK);
         let can_call = p.contact == 1 && self.room.is_none();
         let width = if can_call { 176. } else { 0. };
         limited(
             ui,
-            rect(x + 37., back.top(), w - 45. - width, 43.),
+            rect(x + LARGE, back.top(), w - 56. - width, CONTROL),
             &p.name,
-            18.,
+            TITLE,
             true,
             INK,
         );
         if can_call
             && label_button(
                 ui,
-                rect(r.right() - width, back.top(), width, 43.),
+                rect(r.right() - width, back.top(), width, CONTROL),
                 "Создать комнату",
                 "plus",
                 PANEL,
@@ -164,11 +164,9 @@ impl App {
         if ui.input(|i| i.focused) && state.read(&id) {
             let _ = save(state);
         }
-        let input = rect(x, r.bottom() - 69., w, 45.);
-        let history = Rect::from_min_max(
-            pos2(x, back.bottom() + 12.),
-            pos2(r.right(), input.top() - 10.),
-        );
+        let input = rect(x, r.bottom() - 72., w, LARGE);
+        let history =
+            Rect::from_min_max(pos2(x, back.bottom() + L), pos2(r.right(), input.top() - M));
         ui.scope_builder(UiBuilder::new().max_rect(history), |ui| {
             ui.set_clip_rect(history);
             ScrollArea::vertical()
@@ -197,20 +195,20 @@ impl App {
                             )
                             .truncate(),
                         );
-                        ui.add_space(2.);
+                        ui.add_space(S);
                         ui.add(
-                            Label::new(RichText::new(&l.text).size(15.))
+                            Label::new(RichText::new(&l.text).size(BODY))
                                 .wrap()
                                 .selectable(true),
                         );
-                        ui.add_space(13.);
+                        ui.add_space(L);
                     }
                     if empty {
                         center(
                             ui,
                             history,
                             "История хранится на этом устройстве",
-                            13.,
+                            SMALL,
                             false,
                             DIM,
                         );
@@ -222,19 +220,21 @@ impl App {
             return;
         }
         let draft = chats.drafts.entry(id.clone()).or_default();
-        face(ui, input, c(0x19191d));
+        fill(ui, input, PANEL);
         let edit = ui.put(
-            input.shrink2(vec2(12., 7.)).with_max_x(input.right() - 49.),
+            input
+                .shrink2(Vec2::splat(M))
+                .with_max_x(input.right() - 56.),
             TextEdit::singleline(draft)
                 .id_salt(("draft", &id))
                 .hint_text("Сообщение…")
-                .font(font(15., false))
+                .font(font(BODY, false))
                 .char_limit(1024)
                 .frame(false)
                 .vertical_align(Align::Center)
-                .desired_width(w - 60.),
+                .desired_width(w - CALL),
         );
-        let send = input.with_min_x(input.right() - 45.);
+        let send = input.with_min_x(input.right() - LARGE);
         let clicked = button(ui, "send", send, Color32::TRANSPARENT)
             .on_hover_text("Отправить")
             .clicked();
@@ -242,7 +242,7 @@ impl App {
             ui,
             "send",
             send.center(),
-            18.,
+            L,
             if draft.trim().is_empty() { DIM } else { INK },
         );
         if (clicked || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))

@@ -7,9 +7,9 @@ use eframe::egui::*;
 
 impl App {
     pub fn header(&mut self, ui: &mut Ui, r: Rect) {
-        let right = r.right() - 6.;
+        let right = r.right() - M;
         let drag = ui.interact(
-            rect(5., 5., right - 119., 41.),
+            rect(S, S, right - 3. * COMPACT - S, CONTROL),
             Id::new("caption"),
             Sense::click_and_drag(),
         );
@@ -20,16 +20,39 @@ impl App {
         if drag.double_clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
         }
-        icon(ui, "logo", pos2(28., 24.), 22., c(0xdfdfe2));
-        text(ui, pos2(49., 24.), "Звонилка", 14., true, INK);
-        let gear = rect(114., 6., 38., 36.);
+        let compact =
+            self.account.signed() && !self.settings && !self.account.open && r.width() <= 610.;
+        if compact {
+            let toggle = rect(M, M, COMPACT, COMPACT);
+            if button(ui, "navigation", toggle, Color32::TRANSPARENT)
+                .on_hover_text("Контакты и комнаты")
+                .clicked()
+            {
+                self.drawer = !self.drawer;
+            }
+            if self.drawer {
+                icon(ui, "close", toggle.center(), L, INK)
+            } else {
+                for y in [18., 24., 30.] {
+                    line(ui, &[pos2(L, y), pos2(COMPACT, y)], 1.5, INK)
+                }
+                if !self.account.data.invites.is_empty() {
+                    ui.painter().circle_filled(pos2(36., 12.), S, GREEN);
+                }
+            }
+        } else {
+            icon(ui, "logo", pos2(28., 24.), 24., INK);
+        }
+        text(ui, pos2(48., 24.), "Звонилка", SUBTITLE, true, INK);
+        let gear = rect(120., M, COMPACT, COMPACT);
         if button(ui, "gear", gear, Color32::TRANSPARENT)
             .on_hover_text("Настройки")
             .clicked()
         {
+            self.drawer = false;
             self.switch_settings();
         }
-        icon(ui, "gear", gear.center(), 17., LIGHT);
+        icon(ui, "gear", gear.center(), L, INK);
         for (i, (kind, command, desc)) in [
             ("close", ViewportCommand::Close, "Закрыть"),
             ("max", ViewportCommand::Maximized(!max), "Развернуть"),
@@ -38,19 +61,22 @@ impl App {
         .iter()
         .enumerate()
         {
-            let area = rect(right - 38. * (i + 1) as f32, 6., 38., 36.);
+            let area = rect(right - COMPACT * (i + 1) as f32, M, COMPACT, COMPACT);
             if button(ui, kind, area, Color32::TRANSPARENT)
                 .on_hover_text(*desc)
                 .clicked()
             {
                 ui.ctx().send_viewport_cmd(command.clone());
             }
-            icon(ui, kind, area.center(), 13., LIGHT);
+            icon(ui, kind, area.center(), L, INK);
         }
-        if !self.demo && r.width() >= 409. {
+        if !self.demo
+            && (self.account.signed() || self.room.is_some() || self.settings)
+            && r.width() >= 416.
+        {
             text(
                 ui,
-                pos2(154., 24.),
+                pos2(160., 24.),
                 concat!("v", env!("CARGO_PKG_VERSION")),
                 12.,
                 false,
@@ -58,7 +84,7 @@ impl App {
             );
             if label_button(
                 ui,
-                rect(201., 6., 88., 36.),
+                rect(208., M, 96., COMPACT),
                 "Обновить",
                 "update",
                 Color32::TRANSPARENT,
@@ -79,13 +105,13 @@ impl App {
             ui.disable();
         }
         let (x, w) = (r.left(), r.width());
-        let top = r.top() + ((r.height() - 272.) / 2.).max(4.);
-        if zvonilka_net::account::enabled() && !self.demo {
-            text(ui, pos2(x, top + 10.), "Временный ник", 14., false, INK);
-            text(ui, pos2(x + 121., top + 10.), "или", 13., false, DIM);
+        let top = r.top() + ((r.height() - 200.) / 2.).min(r.height() - 264.).max(S);
+        if zvonilka_net::account::enabled() && (!self.demo || self.capture.is_some()) {
+            text(ui, pos2(x, top + L), "Временный ник", BODY, false, INK);
+            center(ui, rect(x, top, w, COMPACT), "или", SMALL, false, DIM);
             if label_button(
                 ui,
-                rect(x + 153., top - 6., w - 153., 31.),
+                rect(r.right() - 120., top, 120., COMPACT),
                 "Войти в аккаунт",
                 "",
                 Color32::TRANSPARENT,
@@ -96,27 +122,27 @@ impl App {
                 self.account.show();
             }
         } else {
-            text(ui, pos2(x, top + 10.), "Имя пользователя", 14., false, INK);
+            text(ui, pos2(x, top + L), "Имя пользователя", 14., false, INK);
         }
-        let name_area = rect(x, top + 27., w, 49.);
-        face(ui, name_area, c(0x18181b));
+        let name_area = rect(x, top + COMPACT, w, LARGE);
+        fill(ui, name_area, PANEL);
         icon(
             ui,
             "person",
-            name_area.left_center() + vec2(22., 0.),
+            name_area.left_center() + vec2(L, 0.),
             16.,
             DIM,
         );
         let edit = ui.put(
             name_area
-                .shrink2(vec2(0., 5.))
-                .with_min_x(x + 41.)
-                .with_max_x(x + w - 10.),
+                .shrink2(vec2(0., S))
+                .with_min_x(x + COMPACT)
+                .with_max_x(x + w - M),
             TextEdit::singleline(&mut self.prefs.name)
-                .font(font(16., false))
+                .font(font(BODY, false))
                 .text_color(INK)
                 .hint_text(RichText::new("Ноу нейм").color(DIM).font(font(14., false)))
-                .desired_width(w - 51.)
+                .desired_width(w - CONTROL)
                 .frame(false)
                 .vertical_align(Align::Center)
                 .char_limit(24),
@@ -126,11 +152,11 @@ impl App {
         }
         if label_button(
             ui,
-            rect(x, top + 102., w, 48.),
+            rect(x, top + 96., w, LARGE),
             "Создать комнату",
             "plus",
-            c(0x333337),
-            15.,
+            HOVER,
+            SUBTITLE,
         )
         .clicked()
             || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
@@ -139,25 +165,29 @@ impl App {
         }
         if label_button(
             ui,
-            rect(x, top + 160., w, 48.),
+            rect(x, top + 152., w, LARGE),
             "Войти в комнату",
             "enter",
             PANEL,
-            15.,
+            SUBTITLE,
         )
         .clicked()
         {
             self.join();
         }
-        let footer = r.bottom() - 18.;
+        let footer = r.bottom() - L;
         let status = self.status();
         if !status.is_empty() {
-            limited(ui, rect(x, footer - 53., w, 30.), status, 12.5, false, DIM);
+            limited(
+                ui,
+                rect(x, footer - 48., w, COMPACT),
+                status,
+                SMALL,
+                false,
+                DIM,
+            );
         }
-        if !self.demo && ui.max_rect().width() >= 409. {
-            return;
-        }
-        let build = rect(x, footer - 18., 131., 36.);
+        let build = rect(x, footer - L, 136., COMPACT);
         if self.demo
             && hit(ui, "version", build)
                 .on_hover_text("Показать демо комнаты с шестью участниками")
@@ -178,35 +208,28 @@ impl App {
                     "Локально"
                 }
             },
-            13.,
+            SMALL,
             false,
             DIM,
         );
-        let update = rect(r.right() - 84., footer - 18., 84., 36.);
+        let update = rect(r.right() - 88., footer - L, 88., COMPACT);
         if button(ui, "update", update, Color32::TRANSPARENT).clicked() {
             self.check_update();
         }
-        icon(
-            ui,
-            "update",
-            update.left_center() + vec2(10., 0.),
-            14.,
-            LIGHT,
-        );
+        icon(ui, "update", update.left_center() + vec2(M, 0.), 14., INK);
         text(
             ui,
-            update.left_center() + vec2(25., 0.),
+            update.left_center() + vec2(24., 0.),
             "Обновить",
-            13.,
+            SMALL,
             false,
-            LIGHT,
+            INK,
         );
     }
     pub fn call_ui(&mut self, ui: &mut Ui, r: Rect) {
         let (x, y, w) = (r.left(), r.top(), r.width());
-        let copy = rect(x, y, w, 46.);
-        let response = button(ui, "copy", copy, Color32::TRANSPARENT)
-            .on_hover_text("Скопировать ссылку на комнату");
+        let copy = rect(x, y, w, CONTROL);
+        let response = hit(ui, "copy", copy).on_hover_text("Скопировать ссылку на комнату");
         if response.clicked() {
             self.copy_invite();
         }
@@ -218,43 +241,37 @@ impl App {
         } else {
             "Ссылка"
         };
-        let space = if copied { 115. } else { 75. };
+        let space = if copied { 104. } else { 72. };
         let name = room.title(&self.account.data);
         let saved = room.saved(&self.account.data).cloned();
         limited(
             ui,
-            rect(x, y + 7., w - space - 8., 42.),
+            rect(x, y, w - space - M, CONTROL),
             &name,
             20.,
             true,
             INK,
         );
-        icon(
-            ui,
-            "link",
-            pos2(r.right() - space + 8., y + 28.),
-            16.,
-            LIGHT,
-        );
+        icon(ui, "link", pos2(r.right() - space + 8., y + 20.), 16., INK);
         ui.painter().text(
-            pos2(r.right(), y + 28.),
+            pos2(r.right(), y + 20.),
             Align2::RIGHT_CENTER,
             action,
-            font(13., false),
-            LIGHT,
+            font(SMALL, false),
+            INK,
         );
-        let sy = y + 58.;
+        let sy = y + LARGE;
         let state = room.net.as_ref().map(|net| net.status());
         icon(
             ui,
             "signal",
             pos2(x + 7., sy),
-            15.,
+            SUBTITLE,
             if state
                 .as_ref()
                 .map_or(room.members.len() > 1, |s| s.path.is_some())
             {
-                c(0xacd66e)
+                GREEN
             } else {
                 DIM
             },
@@ -268,12 +285,12 @@ impl App {
             pos2(r.right(), sy),
             Align2::RIGHT_CENTER,
             format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),
-            font(13., false),
+            font(SMALL, false),
             DIM,
         );
         limited(
             ui,
-            rect(x + 22., sy - 11., w - 85., 22.),
+            rect(x + 24., sy - M, w - 88., L),
             if !status.is_empty() {
                 &status
             } else if room.demo {
@@ -289,12 +306,18 @@ impl App {
             } else {
                 "Комната открыта · Локально"
             },
-            13.,
+            SMALL,
             false,
             DIM,
         );
         let mut leave = false;
-        let area = rect(x, y + 87., w, (r.height() - 153.).max(0.));
+        let top = y + 72.;
+        let area = rect(
+            x - M,
+            top,
+            w + L,
+            r.bottom() - top - CALL - M - if self.prefs.radio { CONTROL } else { 0. },
+        );
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ui.set_clip_rect(area);
             ScrollArea::vertical()
@@ -302,27 +325,23 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (i, m) in room.members.iter_mut().enumerate() {
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
-                        member(ui, rect, m, i, self.shot == 3 && i == 0);
-                        if !m.me && self.account.signed() && m.id > 0 {
-                            let name =
-                                rect.with_max_x((rect.right() - 158.).max(rect.left() + 34.));
-                            let res = ui
-                                .interact(name, Id::new(("person", m.id)), Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if res.clicked() || res.secondary_clicked() {
-                                self.account.menu = self
-                                    .account
-                                    .data
-                                    .people
-                                    .iter()
-                                    .find(|p| p.slot == m.id)
-                                    .cloned();
-                                if self.account.menu.is_none() {
-                                    self.account.message =
-                                        Some("Аккаунт пока не подтверждён в комнате".into());
-                                }
+                        if i > 0 {
+                            ui.add_space(S)
+                        }
+                        let (rect, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), LARGE), Sense::hover());
+                        let interactive = !m.me && self.account.signed() && m.id > 0;
+                        if member(ui, rect, m, i, self.shot == 3 && i == 0, interactive) {
+                            self.account.menu = self
+                                .account
+                                .data
+                                .people
+                                .iter()
+                                .find(|p| p.slot == m.id)
+                                .cloned();
+                            if self.account.menu.is_none() {
+                                self.account.message =
+                                    Some("Аккаунт пока не подтверждён в комнате".into());
                             }
                         }
                     }
@@ -334,12 +353,12 @@ impl App {
                             .filter(|m| m.key.is_empty() && m.id != self.account.data.me)
                         {
                             if first {
-                                ui.add_space(12.);
+                                ui.add_space(L);
                                 ui.label(RichText::new("Вне звонка").color(DIM));
                                 first = false;
                             }
                             let (row, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 34.),
+                                vec2(ui.available_width(), COMPACT),
                                 Sense::hover(),
                             );
                             let label = if p.id == s.owner {
@@ -349,7 +368,7 @@ impl App {
                             };
                             limited(
                                 ui,
-                                row.with_min_x(row.left() + 38.),
+                                row.with_min_x(row.left() + CONTROL),
                                 &label,
                                 14.,
                                 false,
@@ -368,66 +387,159 @@ impl App {
                 } else {
                     "Ждём собеседника"
                 },
-                13.,
+                SMALL,
                 false,
                 DIM,
             );
         }
-        let bottom = r.bottom() - 60.;
-        let panel = rect(x, bottom, w - 128., 60.);
-        face(ui, panel, if room.mute { OFF } else { PANEL });
-        let mic = rect(x, bottom, panel.width(), 33.);
-        if hit(ui, "mic", mic).clicked() {
-            room.mute = !room.mute;
-        }
-        let title = if room.mute {
-            "Микрофон выкл."
-        } else if self.prefs.radio && room.talking {
-            "Вы говорите"
-        } else if self.prefs.radio {
-            "Микрофон"
+        let side = if ui.max_rect().width() <= 420. {
+            LARGE
         } else {
-            "Микрофон вкл."
+            CALL
         };
-        let col = if room.mute { RED } else { LIGHT };
-        let wide = ui
-            .painter()
-            .layout_no_wrap(title.into(), font(14., true), col)
-            .size()
-            .x;
-        let p = mic.center() - vec2((wide + 24.) / 2., -3.);
-        microphone(ui, p + vec2(8., 0.), room.mute, col);
-        text(ui, p + vec2(24., 0.), title, 14., true, col);
-        let radio = rect(x, bottom + 33., panel.width(), 27.);
-        if hit(ui, "radio", radio).clicked() {
-            self.prefs.radio = !self.prefs.radio;
-        }
+        let bottom = r.bottom() - CALL;
+        let panel = rect(x, bottom, w - 2. * (side + M), CALL);
+        let now = ui.input(|i| i.time);
+        let key = &self.prefs.hotkey;
         let caption = if self.prefs.radio {
-            format!("Режим рации · {}", self.prefs.hotkey)
+            format!("Режим рации — {key}")
         } else {
             "Режим рации".into()
         };
-        let wide = ui
+        let width = ui
             .painter()
-            .layout_no_wrap(caption.clone(), font(11., false), LIGHT)
+            .layout_no_wrap(caption.clone(), font(SMALL, false), INK)
             .size()
-            .x;
-        let p = radio.center() - vec2((wide + 17.) / 2., 2.);
+            .x
+            .min(panel.width() - CALL);
+        let label = rect(panel.center().x - width / 2., bottom + 28., width, 24.);
+        let check = Rect::from_center_size(label.left_center() - vec2(10., 0.), Vec2::splat(12.));
+        let mic = hit(ui, "mic", panel);
+        let radio = hit(ui, "radio", label.union(check).expand(S));
+        if radio.clicked() {
+            self.prefs.radio = !self.prefs.radio;
+        } else if mic.clicked() {
+            room.mute = !room.mute;
+        }
+        let waiting = self.prefs.radio && !room.talking;
+        let rim = if room.mute || waiting {
+            RED_LINE
+        } else {
+            GREEN_LINE
+        };
+        let col = if room.mute { RED } else { GREEN };
         fill(
             ui,
-            rect(p.x, p.y - 5.5, 11., 11.),
-            if self.prefs.radio { INK } else { c(0x606068) },
+            panel,
+            if room.mute {
+                OFF
+            } else if mic.is_pointer_button_down_on() {
+                SIDE
+            } else if mic.hovered() || radio.hovered() {
+                HOVER
+            } else {
+                PANEL
+            },
         );
-        if self.prefs.radio {
+        if !room.mute {
+            room.spectrum.paint(ui, panel.shrink(1.), now)
+        }
+        ui.painter()
+            .rect_stroke(panel, 0, Stroke::new(1_f32, rim), StrokeKind::Inside);
+        let title = if room.mute {
+            "Микрофон выкл."
+        } else if !self.prefs.radio {
+            "Микрофон вкл."
+        } else if waiting {
+            "Микрофон"
+        } else {
+            "Вы говорите"
+        };
+        let narrow = panel.width() <= 224.;
+        microphone(
+            ui,
+            if narrow {
+                pos2(x + 12., bottom + 18.)
+            } else {
+                pos2(x + 24., bottom + COMPACT)
+            },
+            room.mute,
+            col,
+        );
+        center(
+            ui,
+            rect(x, bottom + M, panel.width(), 20.),
+            title,
+            BODY,
+            false,
+            col,
+        );
+        let caption_color = if !self.prefs.radio {
+            INK
+        } else if room.mute || waiting {
+            RED
+        } else {
+            GREEN
+        };
+        limited(ui, label, &caption, SMALL, false, caption_color);
+        if radio.hovered() || radio.has_focus() {
             line(
                 ui,
-                &[p + vec2(2., 0.), p + vec2(5., 3.), p + vec2(9., -3.)],
-                1.35,
+                &[
+                    label.left_bottom() - vec2(0., S),
+                    label.right_bottom() - vec2(0., S),
+                ],
+                1.,
+                caption_color,
+            )
+        }
+        if self.prefs.radio {
+            fill(ui, check, INK);
+            line(
+                ui,
+                &[
+                    check.min + vec2(2., 6.),
+                    check.min + vec2(5., 9.),
+                    check.min + vec2(10., 3.),
+                ],
+                1.5,
                 BG,
             );
+        } else {
+            ui.painter()
+                .rect_stroke(check, 0, Stroke::new(1_f32, DIM), StrokeKind::Inside);
         }
-        text(ui, p + vec2(17., 0.), &caption, 11., false, LIGHT);
-        let sound = rect(r.right() - 120., bottom, 54., 60.);
+        if waiting && !room.mute && room.spectrum.hint(now) {
+            let mut hint = rect(panel.left(), bottom - M - COMPACT, panel.width(), COMPACT);
+            let prompt = format!("Удерживайте {key}, чтобы говорить.");
+            if hint.width() < 240.
+                || ui
+                    .painter()
+                    .layout_no_wrap(prompt.clone(), font(SMALL, false), INK)
+                    .size()
+                    .x
+                    > hint.width()
+            {
+                hint.max.x = r.right()
+            }
+            center(
+                ui,
+                hint.with_max_y(hint.top() + L),
+                "Вас не слышно в режиме рации.",
+                SMALL,
+                false,
+                RED,
+            );
+            center(
+                ui,
+                hint.with_min_y(hint.top() + L),
+                &prompt,
+                SMALL,
+                false,
+                DIM,
+            );
+        }
+        let sound = rect(panel.right() + M, bottom, side, CALL);
         if button(ui, "speaker", sound, if room.deaf { OFF } else { PANEL })
             .on_hover_text(if room.deaf {
                 "Включить звук"
@@ -445,8 +557,8 @@ impl App {
             20.,
             if room.deaf { RED } else { INK },
         );
-        let exit = rect(r.right() - 58., bottom, 58., 60.);
-        if button(ui, "exit", exit, c(0x482327))
+        let exit = rect(r.right() - side, bottom, side, CALL);
+        if button(ui, "exit", exit, OFF)
             .on_hover_text("Выйти из комнаты")
             .clicked()
         {
@@ -467,101 +579,114 @@ fn microphone(ui: &Ui, at: Pos2, muted: bool, col: Color32) {
     }
 }
 
-fn member(ui: &mut Ui, r: Rect, m: &mut Member, i: usize, show_slider: bool) {
+fn member(
+    ui: &mut Ui,
+    r: Rect,
+    m: &mut Member,
+    i: usize,
+    show_slider: bool,
+    interactive: bool,
+) -> bool {
     let y = r.center().y;
-    let mut x = r.left();
-    if m.symbol == "peer" {
+    let row = r.shrink2(vec2(M, 0.));
+    let right = row.right();
+    let compact = r.width() <= 368.;
+    let reserve = if m.me {
+        0.
+    } else if compact {
+        CALL + M
+    } else {
+        2. * CALL + M
+    };
+    let who = row.with_max_x(right - COMPACT - reserve);
+    let response = if interactive {
+        Some(hit(ui, ("person", m.id), who))
+    } else {
+        None
+    };
+    let slider_id = ui.make_persistent_id(("volume", m.id, i));
+    let visible = !m.me
+        && (show_slider
+            || ui.rect_contains_pointer(r)
+            || ui.ctx().is_being_dragged(slider_id)
+            || response.as_ref().is_some_and(Response::has_focus));
+    if visible {
+        fill(ui, r, PANEL)
+    }
+    let mut x = row.left();
+    let peer = m.symbol == "peer";
+    if peer {
         line(
             ui,
-            &[pos2(x + 16., y - 39.), pos2(x + 16., y), pos2(x + 26., y)],
-            1.25,
-            c(0x9080a3),
+            &[pos2(x + 12., y - 36.), pos2(x + 12., y), pos2(x + 28., y)],
+            1.,
+            PEER,
         );
-        x += 27.;
+        x += COMPACT;
     }
-    avatar(ui, i, x, y, 2.5);
-    let right = r.right();
-    let px = right - 12.;
+    avatar(ui, i, x, y, 2.4);
     let speaking = !m.muted && m.level > 0.015;
-    if speaking {
-        for n in 0..5 {
-            let h = (m.bars[n] * 22.).clamp(4., 23.);
-            fill(
-                ui,
-                rect(px - 9. + 4. * n as f32, y - h / 2., 2., h),
-                if m.level > 0.94 { c(0xff6347) } else { INK },
-            );
-        }
-    } else {
-        microphone(ui, pos2(px, y), m.muted, if m.muted { RED } else { DIM });
-    }
-    let track = rect(right - 156., y - 12., 76., 24.);
-    let slider_id = ui.make_persistent_id(("volume", i));
-    let visible = !m.me
-        && (show_slider || ui.rect_contains_pointer(r) || ui.ctx().is_being_dragged(slider_id));
-    if visible {
-        let resp = ui
-            .interact(track, slider_id, Sense::click_and_drag())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if let Some(p) = resp.interact_pointer_pos() {
-            m.volume = (((p.x - track.left() - 4.) / (track.width() - 8.) * 150.).round() as i32)
-                .clamp(0, 150);
-        }
-        if resp.double_clicked() {
-            m.volume = 100;
-        }
-        let dx = 4. + (track.width() - 8.) * m.volume as f32 / 150.;
-        fill(
-            ui,
-            rect(track.left(), y - 1.5, track.width(), 3.),
-            c(0x39393f),
-        );
-        fill(ui, rect(track.left(), y - 1.5, dx, 3.), c(0xdddde2));
-        fill(ui, rect(track.left() + dx - 4., y - 6.5, 8., 13.), INK);
-        text(
-            ui,
-            pos2(track.right() + 6., y),
-            &format!("{}%", m.volume),
-            12.,
-            false,
-            LIGHT,
-        );
-    }
-    let avail = (if visible {
-        track.left() - 8.
-    } else {
-        right - 27.
-    }) - x
-        - 45.;
-    let area = rect(x + 45., y - 19., avail, 21.);
+    let name_area = rect(x + COMPACT, y - 20., who.right() - x - COMPACT, 20.);
     let name = limited(
         ui,
-        area.with_max_x(area.right() - if m.me { 28. } else { 0. }),
+        name_area.with_max_x(name_area.right() - if m.me { 24. } else { 0. }),
         &m.name,
-        15.,
-        speaking,
-        if speaking { INK } else { c(0xd3d3d3) },
+        SUBTITLE,
+        true,
+        INK,
     );
     if m.me {
-        text(ui, pos2(name.right() + 8., y - 8.), "вы", 13., false, DIM);
+        text(ui, pos2(name.right() + M, y - 9.), "вы", SMALL, false, DIM);
     }
-    let muted = if m.symbol == "peer" {
-        c(0x9d8db4)
+    let color = if peer { PEER } else { DIM };
+    let mut route = rect(x + COMPACT, y + S, name_area.width(), L);
+    if !m.symbol.is_empty() {
+        icon(ui, m.symbol, route.left_center() + vec2(M, 0.), L, color);
+        route.min.x += L + S;
+    }
+    limited(ui, route, &m.route, SMALL, false, color);
+    if visible {
+        let slot = rect(who.right() + M, r.top(), reserve - M, LARGE);
+        let (track, number) = if compact {
+            (
+                slot.with_min_y(slot.top() + L),
+                slot.with_max_y(slot.top() + L),
+            )
+        } else {
+            (
+                slot.with_max_x(slot.right() - LARGE),
+                slot.with_min_x(slot.right() - CONTROL),
+            )
+        };
+        let res = ui
+            .interact(track, slider_id, Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let start = track.left() + S;
+        let span = track.width() - M;
+        if let Some(p) = res.interact_pointer_pos() {
+            m.volume = (((p.x - start) / span * 150.).round() as i32).clamp(0, 150);
+        }
+        if res.double_clicked() {
+            m.volume = 100
+        }
+        let dy = track.center().y;
+        let dx = S + span * m.volume as f32 / 150.;
+        fill(ui, rect(track.left(), dy - 2., track.width(), S), HOVER);
+        fill(ui, rect(track.left(), dy - 2., dx, S), INK);
+        fill(ui, rect(track.left() + dx - S, dy - 6., M, 12.), INK);
+        center(ui, number, &format!("{}%", m.volume), SMALL, false, DIM);
+    }
+    let at = pos2(right - 12., y);
+    if speaking {
+        for (n, bar) in m.bars.iter().enumerate() {
+            let h = (bar * 22.).clamp(S, 22.);
+            fill(ui, rect(at.x - 9. + S * n as f32, y - h / 2., 2., h), INK);
+        }
     } else {
-        c(0x86868c)
-    };
-    let gap = if m.symbol.is_empty() { 0. } else { 18. };
-    icon(ui, m.symbol, pos2(x + 51., y + 10.), 13., muted);
-    limited(
-        ui,
-        rect(x + 45. + gap, y, avail - gap, 20.),
-        &m.route,
-        12.,
-        false,
-        muted,
-    );
+        microphone(ui, at, m.muted, if m.muted { RED } else { DIM })
+    }
+    response.is_some_and(|r| r.clicked() || r.secondary_clicked())
 }
-
 fn resize(ui: &Ui, r: Rect) {
     use ResizeDirection::*;
     let Some(p) = ui.ctx().pointer_hover_pos() else {
@@ -604,12 +729,12 @@ pub(crate) fn avatar(ui: &Ui, i: usize, x: f32, y: f32, scale: f32) {
         fill(
             ui,
             rect(
-                x + 4. + (n % 10) as f32 * scale,
+                x + (n % 10) as f32 * scale,
                 y - scale * 4.5 + (n / 10) as f32 * scale,
                 scale,
                 scale,
             ),
-            if b == b'1' { c(color) } else { c(0xf5f5f5) },
+            if b == b'1' { c(color) } else { INK },
         );
     }
 }

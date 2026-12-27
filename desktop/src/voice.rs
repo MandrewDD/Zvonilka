@@ -12,7 +12,9 @@ use std::sync::{
 pub use zvonilka_net::Block;
 use zvonilka_net::{AudioIn, AudioOut, Microphone, RATE, SIZE};
 
+use crate::spectrum::Levels;
 pub struct Capture {
+    pub preview: Receiver<Levels>,
     pub frames: Receiver<Block>,
     pub enabled: Arc<AtomicBool>,
     _stream: Stream,
@@ -26,22 +28,45 @@ impl Capture {
         let dev = device(true, name)?;
         let cfg = dev.default_input_config().ok()?;
         let (tx, rx) = sync_channel(4);
+        let (meter, preview) = sync_channel(3);
         let enabled = Arc::new(AtomicBool::new(false));
         let stream = match cfg.sample_format() {
-            SampleFormat::F32 => {
-                record::<f32>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
-            }
-            SampleFormat::I16 => {
-                record::<i16>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
-            }
-            SampleFormat::U16 => {
-                record::<u16>(&dev, &cfg.config(), tx, filters, gain, net, enabled.clone())
-            }
+            SampleFormat::F32 => record::<f32>(
+                &dev,
+                &cfg.config(),
+                tx,
+                filters,
+                gain,
+                net,
+                enabled.clone(),
+                meter,
+            ),
+            SampleFormat::I16 => record::<i16>(
+                &dev,
+                &cfg.config(),
+                tx,
+                filters,
+                gain,
+                net,
+                enabled.clone(),
+                meter,
+            ),
+            SampleFormat::U16 => record::<u16>(
+                &dev,
+                &cfg.config(),
+                tx,
+                filters,
+                gain,
+                net,
+                enabled.clone(),
+                meter,
+            ),
             _ => None,
         }?;
         stream.play().ok()?;
         Some(Self {
             frames: rx,
+            preview,
             enabled,
             _stream: stream,
         })
@@ -55,6 +80,7 @@ fn record<T: SizedSample>(
     gain: bool,
     net: Option<AudioIn>,
     enabled: Arc<AtomicBool>,
+    meter: SyncSender<Levels>,
 ) -> Option<Stream>
 where
     f32: FromSample<T>,
@@ -64,6 +90,8 @@ where
     let mut processor = Microphone::new(filters, gain)?;
     let (mut off, mut phase, mut last) = (0usize, 0u32, 0f32);
     let mut active = false;
+    let mut private = [0f32; 960];
+    let mut private_len = 0;
     d.build_input_stream(
         c,
         move |samples: &[T], _| {
@@ -77,7 +105,22 @@ where
                     last = 0.;
                     phase = 0;
                 }
+                // Standby samples never enter the codec, RNNoise or either PCM queue.
+                // Only band magnitudes are visible to the UI.
+                for frame in samples.chunks_exact(channels) {
+                    private[private_len] =
+                        frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
+                    private_len += 1;
+                    if private_len == private.len() {
+                        let _ = meter.try_send(Levels::measure(&private, rate));
+                        private_len = 0;
+                    }
+                }
                 return;
+            }
+            if private_len != 0 {
+                private.fill(0.);
+                private_len = 0;
             }
             active = true;
             for frame in samples.chunks_exact(channels) {
@@ -91,6 +134,10 @@ where
                     off += 2;
                     if off == SIZE {
                         processor.process(&mut data);
+                        let pcm = std::array::from_fn::<_, { SIZE / 2 }, _>(|i| {
+                            i16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as f32 / 32768.
+                        });
+                        let _ = meter.try_send(Levels::measure(&pcm, RATE));
                         if let Some(input) = &net {
                             input.push(data);
                         }

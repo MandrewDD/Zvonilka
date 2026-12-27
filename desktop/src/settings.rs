@@ -13,37 +13,32 @@ fn switch(ui: &Ui, r: Rect, title: &str, note: &str, value: &mut bool, enabled: 
     let y = r.center().y;
     limited(
         ui,
-        rect(r.left(), y - 19., r.width() - 43., 21.),
+        rect(r.left(), y - 20., r.width() - LARGE, 20.),
         title,
-        15.,
+        BODY,
         false,
         if enabled { INK } else { DIM },
     );
     limited(
         ui,
-        rect(r.left(), y + 1., r.width() - 43., 18.),
+        rect(r.left(), y + S, r.width() - LARGE, L),
         note,
-        13.,
+        SMALL,
         false,
         DIM,
     );
-    let track = rect(r.right() - 38., y - 10.5, 38., 21.);
-    fill(ui, track, if *value { c(0xd7d7db) } else { c(0x37373b) });
+    let track = rect(r.right() - CONTROL, y - 12., CONTROL, 24.);
+    fill(ui, track, if *value { INK } else { HOVER });
     fill(
         ui,
-        rect(
-            track.left() + if *value { 20. } else { 3. },
-            y - 7.5,
-            15.,
-            15.,
-        ),
-        if *value { c(0x252529) } else { DIM },
+        rect(track.left() + if *value { 20. } else { S }, y - M, L, L),
+        if *value { PANEL } else { DIM },
     );
 }
 impl App {
     pub fn options(&mut self, ui: &mut Ui, r: Rect) {
         let mut close = false;
-        let area = r.with_max_y(r.bottom() - if self.status().is_empty() { 51. } else { 79. });
+        let area = r.with_max_y(r.bottom() - if self.status().is_empty() { 56. } else { 80. });
         let mut popup = None;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ui.set_clip_rect(area);
@@ -51,19 +46,19 @@ impl App {
                 .auto_shrink([false, false])
                 .id_salt("sound-settings")
                 .show(ui, |ui| {
-                    let w = ui.available_width() - 9.;
+                    let w = ui.available_width();
                     let (box_, _) = ui.allocate_exact_size(
-                        vec2(w, if self.prefs.internet { 780. } else { 650. }),
+                        vec2(w, if self.prefs.internet { 768. } else { 632. }),
                         Sense::hover(),
                     );
                     let (x, y) = (box_.left(), box_.top());
-                    let back = rect(x, y, 110., 38.);
+                    let back = rect(x, y, 120., CONTROL);
                     if button(ui, "back", back, Color32::TRANSPARENT).clicked() {
                         close = true;
                     }
-                    icon(ui, "back", pos2(x + 8., y + 19.), 16., LIGHT);
-                    text(ui, pos2(x + 24., y + 19.), "Настройки", 13., false, LIGHT);
-                    text(ui, pos2(x, y + 54.), "Звук", 22., true, INK);
+                    icon(ui, "back", pos2(x + 8., y + 20.), 16., INK);
+                    text(ui, pos2(x + 24., y + 20.), "Настройки", SMALL, false, INK);
+                    text(ui, pos2(x, y + 56.), "Звук", TITLE, true, INK);
                     for (idx, (kind, title)) in [
                         ("mic", "Устройство ввода"),
                         ("speaker", "Устройство вывода"),
@@ -71,16 +66,16 @@ impl App {
                     .into_iter()
                     .enumerate()
                     {
-                        let ty = y + 84. + 77. * idx as f32;
-                        icon(ui, kind, pos2(x + 7., ty), 14., LIGHT);
-                        text(ui, pos2(x + 22., ty), title, 13., false, DIM);
-                        let field = rect(x, ty + 14., w - 102., 42.);
+                        let ty = y + 88. + 72. * idx as f32;
+                        icon(ui, kind, pos2(x + M, ty), 14., INK);
+                        text(ui, pos2(x + 24., ty), title, SMALL, false, DIM);
+                        let field = rect(x, ty + L, w - 104., CONTROL);
                         let active = if idx == 0 {
                             &self.prefs.input
                         } else {
                             &self.prefs.output
                         };
-                        if button(ui, title, field, c(0x1b1b1e)).clicked() {
+                        if button(ui, title, field, PANEL).clicked() {
                             self.picker = if self.picker == Some(idx) {
                                 None
                             } else {
@@ -97,14 +92,14 @@ impl App {
                         };
                         limited(
                             ui,
-                            rect(x + 11., field.top(), field.width() - 41., 42.),
+                            rect(x + M, field.top(), field.width() - CONTROL, CONTROL),
                             value,
-                            13.,
+                            SMALL,
                             false,
                             INK,
                         );
-                        icon(ui, "down", field.right_center() - vec2(15., 0.), 12., LIGHT);
-                        let test = rect(field.right() + 8., field.top(), 94., 42.);
+                        icon(ui, "down", field.right_center() - vec2(L, 0.), L, INK);
+                        let test = rect(field.right() + M, field.top(), 96., CONTROL);
                         let running = self.test.as_ref().is_some_and(|t| t.input == (idx == 0));
                         if button(ui, kind, test, PANEL)
                             .on_hover_text(if idx == 0 {
@@ -128,21 +123,21 @@ impl App {
                         } else {
                             ("play", "Проверить")
                         };
-                        let offset = if running { 23. } else { 35. };
+                        let offset = if running { 24. } else { 32. };
                         icon(ui, symbol, test.center() - vec2(offset, 0.), 12., INK);
                         center(ui, test.translate(vec2(8., 0.)), caption, 12., true, INK);
                         if idx == 0 && running {
                             let level = self.test.as_ref().map_or(0., audio::Test::peak);
                             fill(
                                 ui,
-                                rect(x, field.bottom() + 4., field.width() * level, 3.),
+                                rect(x, field.bottom() + S, field.width() * level, S),
                                 if level > 0.95 { RED } else { INK },
                             );
                         }
                     }
                     switch(
                         ui,
-                        rect(x, y + 220., w, 49.),
+                        rect(x, y + 224., w, LARGE),
                         "Шумоподавление",
                         "RNNoise · убирает фоновый шум",
                         &mut self.prefs.filters,
@@ -150,23 +145,23 @@ impl App {
                     );
                     switch(
                         ui,
-                        rect(x, y + 269., w, 49.),
+                        rect(x, y + 272., w, LARGE),
                         "Усиление микрофона",
                         "Делает тихую речь громче",
                         &mut self.prefs.gain,
                         true,
                     );
-                    text(ui, pos2(x, y + 345.), "Клавиша рации", 15., false, INK);
+                    text(ui, pos2(x, y + 340.), "Клавиша рации", BODY, false, INK);
                     text(
                         ui,
-                        pos2(x, y + 365.),
+                        pos2(x, y + 360.),
                         "Удерживайте, чтобы говорить",
-                        13.,
+                        SMALL,
                         false,
                         DIM,
                     );
-                    let key = rect(x + w - 66., y + 333., 66., 42.);
-                    if button(ui, "hotkey", key, c(0x29292d)).clicked() {
+                    let key = rect(x + w - CALL, y + 328., CALL, CONTROL);
+                    if button(ui, "hotkey", key, PANEL).clicked() {
                         self.editing_key = !self.editing_key;
                     }
                     center(
@@ -183,7 +178,7 @@ impl App {
                     );
                     text(
                         ui,
-                        pos2(x, y + 388.),
+                        pos2(x, y + 384.),
                         if self.editing_key {
                             "Нажмите клавишу или Esc для отмены."
                         } else {
@@ -195,7 +190,7 @@ impl App {
                     );
                     switch(
                         ui,
-                        rect(x, y + 401., w, 44.),
+                        rect(x, y + 400., w, LARGE),
                         "Интернет",
                         "При отключении — только на этом ПК",
                         &mut self.prefs.internet,
@@ -219,10 +214,10 @@ impl App {
                             } else {
                                 m.label()
                             };
-                            let bg = if m == mode { c(0x414147) } else { PANEL };
+                            let bg = if m == mode { HOVER } else { PANEL };
                             if label_button(
                                 ui,
-                                rect(x + idx as f32 * (width + 4.), y + 451., width, 34.),
+                                rect(x + idx as f32 * (width + 4.), y + 456., width, COMPACT),
                                 name,
                                 "",
                                 bg,
@@ -244,36 +239,43 @@ impl App {
                             zvonilka_net::Mode::DirectOnly => "Без передачи звука через серверы",
                         }
                     };
-                    text(ui, pos2(x, y + 497.), hint, 12., false, DIM);
-                    text(ui, pos2(x, y + 522.), "Диагностика связи", 17., true, INK);
+                    text(ui, pos2(x, y + 500.), hint, 12., false, DIM);
                     text(
                         ui,
-                        pos2(x, y + 549.),
+                        pos2(x, y + 528.),
+                        "Диагностика связи",
+                        SUBTITLE,
+                        true,
+                        INK,
+                    );
+                    text(
+                        ui,
+                        pos2(x, y + 552.),
                         if self.prefs.internet {
                             "Канал и счётчики звука во время звонка."
                         } else {
                             "Проверка локального соединения."
                         },
-                        13.,
+                        SMALL,
                         false,
                         DIM,
                     );
                     text(
                         ui,
-                        pos2(x, y + 567.),
+                        pos2(x, y + 568.),
                         "Без звука, имён, IP-адресов и ссылок.",
-                        13.,
+                        SMALL,
                         false,
                         DIM,
                     );
                     let half = (w - 8.) / 2.;
                     if label_button(
                         ui,
-                        rect(x, y + 589., half, 40.),
+                        rect(x, y + 592., half, 40.),
                         "Проверить сеть",
                         "",
                         PANEL,
-                        13.,
+                        SMALL,
                     )
                     .clicked()
                     {
@@ -295,11 +297,11 @@ impl App {
                     }
                     if label_button(
                         ui,
-                        rect(x + half + 8., y + 589., half, 40.),
+                        rect(x + half + 8., y + 592., half, 40.),
                         "Копировать отчёт",
                         "",
                         PANEL,
-                        13.,
+                        SMALL,
                     )
                     .clicked()
                     {
@@ -316,7 +318,7 @@ impl App {
                     if self.prefs.internet {
                         switch(
                             ui,
-                            rect(x, y + 638., w, 50.),
+                            rect(x, y + 640., w, LARGE),
                             "Делиться данными аналитики",
                             "С участниками в этом и будущих звонках",
                             &mut self.prefs.analytics,
@@ -336,7 +338,7 @@ impl App {
                         } else {
                             "Сохранение доступно во время звонка".to_owned()
                         };
-                        limited(ui, rect(x, y + 692., w, 20.), &info, 13., false, DIM);
+                        limited(ui, rect(x, y + 696., w, 20.), &info, SMALL, false, DIM);
                         if label_button(
                             ui,
                             rect(x, y + 720., w, 40.),
@@ -375,7 +377,7 @@ impl App {
                     Align2::LEFT_TOP
                 })
                 .show(ui.ctx(), |ui| {
-                    Frame::NONE.fill(c(0x202024)).show(ui, |ui| {
+                    Frame::NONE.fill(PANEL).show(ui, |ui| {
                         ui.set_width(field.width());
                         ScrollArea::vertical().max_height(150.).show(ui, |ui| {
                             for (i, name) in std::iter::once("")
@@ -383,7 +385,7 @@ impl App {
                                 .enumerate()
                             {
                                 let (r, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 35.),
+                                    vec2(ui.available_width(), COMPACT),
                                     Sense::hover(),
                                 );
                                 let response = hit(ui, ("choice", i), r);
@@ -392,13 +394,13 @@ impl App {
                                 }
                                 limited(
                                     ui,
-                                    r.shrink2(vec2(9., 0.)),
+                                    r.shrink2(vec2(M, 0.)),
                                     if name.is_empty() {
                                         default_label()
                                     } else {
                                         name
                                     },
-                                    13.,
+                                    SMALL,
                                     false,
                                     INK,
                                 );
@@ -421,7 +423,7 @@ impl App {
         }
         limited(
             ui,
-            rect(r.left(), r.bottom() - 77., r.width(), 26.),
+            rect(r.left(), r.bottom() - 80., r.width(), 24.),
             self.status(),
             12.,
             false,
@@ -429,11 +431,11 @@ impl App {
         );
         if label_button(
             ui,
-            rect(r.left(), r.bottom() - 46., r.width(), 46.),
+            rect(r.left(), r.bottom() - LARGE, r.width(), LARGE),
             "Готово",
             "",
-            c(0x303034),
-            15.,
+            HOVER,
+            SUBTITLE,
         )
         .clicked()
         {

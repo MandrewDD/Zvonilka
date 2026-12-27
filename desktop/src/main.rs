@@ -3,9 +3,11 @@ mod account;
 mod audio;
 mod avatars;
 mod chat;
+mod invitation;
 mod paint;
 mod room;
 mod settings;
+mod spectrum;
 mod ui;
 mod wire;
 use eframe::egui::*;
@@ -102,9 +104,11 @@ impl Preferences {
 #[derive(Default)]
 struct App {
     account: account::Panel,
+    invitation: invitation::Ripple,
     prefs: Preferences,
     room: Option<Room>,
     settings: bool,
+    drawer: bool,
     editing_key: bool,
     notice: Option<(String, Instant)>,
     devices: [Vec<String>; 2],
@@ -149,7 +153,7 @@ impl App {
             app.account.fixture();
             app.account.selection = Some("a".repeat(32));
             cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::InnerSize(vec2(685., 590.)));
+                .send_viewport_cmd(ViewportCommand::InnerSize(vec2(688., 592.)));
             app
         } else {
             app
@@ -236,8 +240,19 @@ impl App {
             })
         });
         if let Some(img) = captured {
-            let path = out
-                .join(["home.png", "room.png", "settings.png", "volume.png"][self.shot as usize]);
+            let path = out.join(
+                [
+                    "home.png",
+                    "room.png",
+                    "settings.png",
+                    "volume.png",
+                    "radio.png",
+                    "menu.png",
+                    "compact.png",
+                    "guest.png",
+                    "account.png",
+                ][self.shot as usize],
+            );
             let pixels: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             image::save_buffer(
                 path,
@@ -256,6 +271,25 @@ impl App {
                 }
                 2 => self.settings = true,
                 3 => self.settings = false,
+                #[cfg(test)]
+                4 => self.prefs.radio = true,
+                #[cfg(test)]
+                5 => {
+                    self.account.menu = self.account.data.contacts.first().cloned();
+                }
+                #[cfg(test)]
+                6 => {
+                    self.account.menu = None;
+                    self.drawer = true;
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(416., 592.)));
+                }
+                #[cfg(test)]
+                7 => {
+                    self.room = None;
+                    self.account = Default::default();
+                }
+                #[cfg(test)]
+                8 => self.account.open = true,
                 _ => {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return;
@@ -263,7 +297,7 @@ impl App {
             }
         }
         self.frames = self.frames.saturating_add(1);
-        if self.frames == 5 {
+        if self.frames == if self.shot == 4 { 32 } else { 5 } {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
         }
         ctx.request_repaint_after(Duration::from_millis(30));
@@ -327,23 +361,49 @@ impl App {
             .frame(Frame::NONE.fill(paint::BG))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
+                let signed = self.account.signed() && !self.settings && !self.account.open;
+                let compact = signed && r.width() <= 610.;
+                if !compact || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.drawer = false
+                }
                 self.header(ui, r);
-                let mut body = Rect::from_min_max(r.min + vec2(28., 48.), r.max - vec2(28., 20.));
-                if !self.settings && !self.account.open && self.account.signed() {
+                let mut body = r.with_min_y(r.top() + paint::LARGE);
+                let content = body;
+                if signed && !compact {
                     body = self.sidebar(ui, body);
                 }
-                if self.settings {
-                    self.options(ui, body)
-                } else if self.account.open {
-                    self.account.ui(ui, body)
-                } else if self.account.signed() && self.account.selection.is_some() {
-                    self.conversation(ui, body)
-                } else if self.room.is_some() {
-                    self.call_ui(ui, body)
-                } else if self.account.signed() {
-                    self.lobby(ui, body)
-                } else {
-                    self.home(ui, body)
+                body = Rect::from_min_max(
+                    body.min + vec2(paint::L, paint::M),
+                    body.max - Vec2::splat(paint::L),
+                );
+                ui.scope(|ui| {
+                    if self.drawer {
+                        ui.disable()
+                    }
+                    if self.settings {
+                        self.options(ui, body)
+                    } else if self.account.open {
+                        self.account.ui(ui, body)
+                    } else if self.account.signed() && self.account.selection.is_some() {
+                        self.conversation(ui, body)
+                    } else if self.room.is_some() {
+                        self.call_ui(ui, body)
+                    } else if self.account.signed() {
+                        self.lobby(ui, body)
+                    } else {
+                        self.home(ui, body)
+                    }
+                });
+                if self.drawer {
+                    paint::fill(ui, content, Color32::from_black_alpha(120));
+                    let outside = content.with_min_x(content.left() + paint::RAIL);
+                    if ui
+                        .interact(outside, Id::new("dismiss-navigation"), Sense::click())
+                        .clicked()
+                    {
+                        self.drawer = false
+                    }
+                    self.sidebar(ui, content);
                 }
             });
         self.social_dialogs(ctx);
@@ -373,7 +433,7 @@ fn main() -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_title("Звонилка · Rust")
         .with_decorations(false)
-        .with_inner_size([414., 580.])
+        .with_inner_size([416., 592.])
         .with_min_inner_size([370., 390.])
         .with_icon(IconData {
             width: icon.width(),

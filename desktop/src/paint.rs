@@ -1,12 +1,30 @@
 use eframe::egui::*;
 pub const BG: Color32 = c(0x0d0d0f);
 pub const INK: Color32 = c(0xededee);
-pub const DIM: Color32 = c(0xa4a4aa);
-pub const PANEL: Color32 = c(0x222225);
-pub const OFF: Color32 = c(0x352327);
-pub const HOVER: Color32 = c(0x39393f);
-pub const LIGHT: Color32 = c(0xc7c7cc);
-pub const RED: Color32 = c(0xff9292);
+pub const DIM: Color32 = c(0xaaaab2);
+pub const SIDE: Color32 = c(0x161618);
+pub const PANEL: Color32 = c(0x242427);
+pub const HOVER: Color32 = c(0x38383e);
+pub const RED: Color32 = c(0xff9999);
+pub const OFF: Color32 = c(0x442427);
+pub const RED_LINE: Color32 = c(0xbf5559);
+pub const GREEN: Color32 = c(0x87d99a);
+pub const GREEN_BG: Color32 = c(0x1e422e);
+pub const GREEN_LINE: Color32 = c(0x468b5b);
+pub const PEER: Color32 = c(0xb09ccc);
+
+pub const S: f32 = 4.;
+pub const M: f32 = 8.;
+pub const L: f32 = 16.;
+pub const COMPACT: f32 = 32.;
+pub const CONTROL: f32 = 40.;
+pub const LARGE: f32 = 48.;
+pub const CALL: f32 = 64.;
+pub const RAIL: f32 = 208.;
+pub const TITLE: f32 = 20.;
+pub const SUBTITLE: f32 = 16.;
+pub const BODY: f32 = 14.;
+pub const SMALL: f32 = 12.;
 pub const fn c(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
@@ -15,16 +33,6 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 }
 pub fn fill(ui: &Ui, r: Rect, color: Color32) {
     ui.painter().rect_filled(r, 0, color);
-}
-pub fn face(ui: &Ui, r: Rect, color: Color32) {
-    for (n, a) in [(3., 10), (2., 17), (1., 30)] {
-        fill(
-            ui,
-            r.expand(n).translate(vec2(0., 1.5)),
-            Color32::from_black_alpha(a),
-        );
-    }
-    fill(ui, r, color);
 }
 pub fn fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
@@ -52,7 +60,21 @@ pub fn fonts(ctx: &Context) {
         s.visuals.dark_mode = true;
         s.visuals.panel_fill = BG;
         s.visuals.override_text_color = Some(INK);
-        s.visuals.selection.bg_fill = c(0x47474e);
+        s.visuals.selection.bg_fill = HOVER;
+        s.visuals.window_fill = SIDE;
+        s.visuals.extreme_bg_color = PANEL;
+        s.visuals.window_stroke = Stroke::NONE;
+        s.visuals.widgets.inactive.weak_bg_fill = PANEL;
+        s.visuals.widgets.hovered.weak_bg_fill = HOVER;
+        s.visuals.widgets.active.weak_bg_fill = BG;
+        s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        s.text_styles.insert(TextStyle::Heading, font(TITLE, true));
+        s.text_styles.insert(TextStyle::Body, font(BODY, false));
+        s.text_styles.insert(TextStyle::Button, font(BODY, false));
+        s.text_styles.insert(TextStyle::Small, font(SMALL, false));
+        s.spacing.interact_size.y = COMPACT;
+        s.spacing.button_padding = vec2(M, S);
+        s.spacing.window_margin = Margin::same(L as i8);
         s.visuals.selection.stroke = Stroke::new(1_f32, INK);
         s.visuals.popup_shadow = epaint::Shadow {
             offset: [0, 3],
@@ -113,14 +135,14 @@ pub fn hit(ui: &Ui, id: impl std::hash::Hash, r: Rect) -> Response {
 pub fn button(ui: &Ui, id: &str, r: Rect, bg: Color32) -> Response {
     let response = hit(ui, id, r);
     let color = if response.is_pointer_button_down_on() {
-        c(0x19191c)
+        SIDE
     } else if response.hovered() {
-        HOVER
+        if bg == HOVER { PANEL } else { HOVER }
     } else {
         bg
     };
     if bg != Color32::TRANSPARENT {
-        face(ui, r, color)
+        fill(ui, r, color)
     } else if response.hovered() {
         fill(ui, r, color)
     }
@@ -141,11 +163,18 @@ pub fn label_button(
         .size()
         .x;
     let offset = if symbol.is_empty() { 0. } else { 24. };
-    let at = r.center() - vec2((w + offset) / 2., 0.);
+    let at = r.center() - vec2((w + offset).min(r.width()) / 2., 0.);
     if offset > 0. {
         icon(ui, symbol, at + vec2(8., 0.), 16., INK);
     }
-    text(ui, at + vec2(offset, 0.), label, size, true, INK);
+    limited(
+        ui,
+        r.with_min_x((at.x + offset).max(r.left())),
+        label,
+        size,
+        true,
+        INK,
+    );
     response
 }
 pub fn line(ui: &Ui, points: &[Pos2], width: f32, col: Color32) {

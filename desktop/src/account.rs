@@ -226,19 +226,19 @@ impl Panel {
     }
     pub fn ui(&mut self, ui: &mut Ui, r: Rect) {
         let (x, w) = (r.left(), r.width());
-        let y = r.top() + ((r.height() - 285.) / 2.).max(5.);
-        text(ui, pos2(x, y + 15.), "Аккаунт", 22., true, INK);
+        let y = r.top() + ((r.height() - 280.) / 2.).max(0.);
+        text(ui, pos2(x, y + 15.), "Аккаунт", TITLE, true, INK);
         let busy = self.busy.is_some();
         if let Some(token) = self.token.clone() {
             ui.put(
-                rect(x, y + 53., w - 126., 38.),
+                rect(x, y + 48., w - 128., CONTROL),
                 TextEdit::singleline(&mut self.nickname)
                     .char_limit(24)
                     .hint_text("Ник"),
             );
             if label_button(
                 ui,
-                rect(x + w - 120., y + 53., 120., 38.),
+                rect(x + w - 120., y + 48., 120., CONTROL),
                 "Сохранить",
                 "",
                 PANEL,
@@ -252,11 +252,11 @@ impl Panel {
             }
             if label_button(
                 ui,
-                rect(x, y + 138., w, 45.),
+                rect(x, y + 104., w, LARGE),
                 "Выйти на этом устройстве",
                 "",
                 PANEL,
-                15.,
+                SUBTITLE,
             )
             .clicked()
                 && !busy
@@ -277,27 +277,27 @@ impl Panel {
                 false,
                 DIM,
             );
-            let area = rect(x, y + 70., w, 42.);
-            face(ui, area, c(0x18181b));
+            let area = rect(x, y + 64., w, LARGE);
+            fill(ui, area, PANEL);
             let field = if sent {
                 &mut self.code
             } else {
                 &mut self.email
             };
             let response = ui.put(
-                area.shrink2(vec2(12., 3.)),
+                area.shrink2(vec2(M, S)),
                 TextEdit::singleline(field)
                     .interactive(!busy)
-                    .font(font(16., false))
+                    .font(font(BODY, false))
                     .text_color(INK)
                     .frame(false)
                     .vertical_align(Align::Center)
                     .char_limit(if sent { 6 } else { 254 })
-                    .desired_width(w - 24.),
+                    .desired_width(w - L),
             );
             if (label_button(
                 ui,
-                rect(x, y + 124., w, 44.),
+                rect(x, y + 120., w, LARGE),
                 if sent {
                     "Войти"
                 } else {
@@ -305,7 +305,7 @@ impl Panel {
                 },
                 "",
                 PANEL,
-                15.,
+                SUBTITLE,
             )
             .clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
@@ -328,11 +328,11 @@ impl Panel {
             if sent
                 && label_button(
                     ui,
-                    rect(x, y + 175., w, 34.),
+                    rect(x, y + 176., w, COMPACT),
                     "Изменить почту или запросить код ещё раз",
                     "",
                     Color32::TRANSPARENT,
-                    13.,
+                    SMALL,
                 )
                 .clicked()
                 && !busy
@@ -342,8 +342,8 @@ impl Panel {
                 self.code.clear();
             }
         }
-        limited(ui, rect(x, y + 212., w, 24.), &self.note, 13., false, DIM);
-        if label_button(ui, rect(x, y + 242., w, 40.), "Назад", "", PANEL, 14.).clicked()
+        limited(ui, rect(x, y + 212., w, 24.), &self.note, SMALL, false, DIM);
+        if label_button(ui, rect(x, y + 240., w, CONTROL), "Назад", "", PANEL, 14.).clicked()
             || ui.input(|i| i.key_pressed(Key::Escape))
         {
             self.open = false;
@@ -381,21 +381,57 @@ impl Panel {
         self.send(json!({"action":if accept{"accept"}else{"decline"},"id":id}));
     }
 }
-fn side_button(ui: &mut Ui, kind: &str, hint: &str) -> Response {
-    let (bounds, response) = ui.allocate_exact_size(vec2(37., 30.), Sense::click());
-    if response.hovered() {
-        fill(ui, bounds, HOVER);
+fn dialog(ctx: &Context, id: &str, content: impl FnOnce(&mut Ui)) -> bool {
+    Modal::new(Id::new(id))
+        .area(Modal::default_area(Id::new(id)).fade_in(false))
+        .frame(Frame::NONE.fill(SIDE).inner_margin(L))
+        .show(ctx, |ui| {
+            ui.set_width(288.);
+            ui.spacing_mut().item_spacing = Vec2::splat(M);
+            ui.spacing_mut().interact_size.y = CONTROL;
+            ui.with_layout(Layout::top_down_justified(Align::Min), content);
+        })
+        .should_close()
+}
+fn line_area(ui: &mut Ui, height: f32) -> Rect {
+    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover())
+        .0
+}
+fn section(ui: &mut Ui, title: &str, primary: bool) {
+    ui.add_space(if primary { L } else { M });
+    let row = line_area(ui, L);
+    text(
+        ui,
+        row.left_center() + vec2(M, 0.),
+        title,
+        SMALL,
+        false,
+        if primary { INK } else { DIM },
+    );
+    ui.add_space(S);
+}
+fn side_row(
+    ui: &Ui,
+    row: Rect,
+    id: &str,
+    selected: bool,
+    hint: &str,
+) -> (Response, Response, Rect) {
+    let split = row.right() - COMPACT;
+    let bounds = row.with_max_x(split);
+    let name = hit(ui, ("row", id), bounds);
+    let more = hit(ui, ("more", id), row.with_min_x(split)).on_hover_text(hint);
+    if selected || name.hovered() || more.hovered() || name.has_focus() || more.has_focus() {
+        fill(ui, row, if selected { HOVER } else { PANEL });
     }
     icon(
         ui,
-        kind,
-        bounds.center(),
-        16.,
-        if response.hovered() { INK } else { LIGHT },
+        "more",
+        row.right_center() - vec2(L, 0.),
+        L,
+        if more.hovered() { INK } else { DIM },
     );
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(hint)
+    (name, more, bounds.shrink2(vec2(M, 0.)))
 }
 
 impl App {
@@ -414,12 +450,12 @@ impl App {
         if a.signed() != a.expanded {
             a.expanded = a.signed();
             let size = if a.expanded {
-                vec2(685., 590.)
+                vec2(688., 592.)
             } else {
-                vec2(414., 580.)
+                vec2(416., 592.)
             };
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(if a.expanded {
-                vec2(612., 425.)
+                vec2(370., 424.)
             } else {
                 vec2(370., 390.)
             }));
@@ -428,6 +464,7 @@ impl App {
         if let Some(link) = a.joined.take() {
             if self.room.is_none() || link.starts_with("zvonilka://room/") {
                 self.account.open = false;
+                self.drawer = false;
                 self.settings = false;
                 self.online(Some(&link));
             }
@@ -560,56 +597,52 @@ impl App {
         }
     }
     pub fn sidebar(&mut self, ui: &mut Ui, r: Rect) -> Rect {
-        let side = rect(0., r.top(), 190., r.height() + 20.);
-        fill(ui, side, c(0x131315));
+        let side = r.with_max_x(r.left() + RAIL);
+        fill(ui, side, SIDE);
         let a = &mut self.account;
-
-        ui.scope_builder(
-            UiBuilder::new().max_rect(side.shrink2(vec2(10., 12.))),
-            |ui| {
-                ScrollArea::vertical().id_salt("book").show(ui, |ui| {
-                    ui.set_min_width(162.);
-                    let (profile, response) =
-                        ui.allocate_exact_size(vec2(163., 35.), Sense::click());
-                    if response.hovered() {
-                        fill(ui, profile, PANEL);
+        ui.scope_builder(UiBuilder::new().max_rect(side.shrink(M)), |ui| {
+            ScrollArea::vertical()
+                .id_salt("book")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let profile = line_area(ui, CONTROL);
+                    let profile_resp = hit(ui, "profile", profile).on_hover_text("Профиль");
+                    if profile_resp.hovered() {
+                        fill(ui, profile, HOVER)
                     }
-                    crate::ui::avatar(ui, 0, profile.left(), profile.center().y, 2.4);
+                    if profile_resp.clicked() {
+                        a.show()
+                    }
+                    crate::ui::avatar(ui, 0, profile.left() + M, profile.center().y, 2.4);
                     limited(
                         ui,
                         profile
-                            .with_min_x(profile.left() + 37.)
-                            .with_max_x(profile.right() - 27.),
+                            .with_min_x(profile.left() + CONTROL)
+                            .with_max_x(profile.right() - COMPACT),
                         &zvonilka_net::display_name(&self.prefs.name),
-                        16.,
+                        SUBTITLE,
                         true,
                         INK,
                     );
-                    icon(
-                        ui,
-                        "down",
-                        profile.right_center() - vec2(14., 0.),
-                        14.,
-                        LIGHT,
-                    );
-                    let response = response
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Профиль");
-                    if response.clicked() {
-                        a.show();
-                    }
+                    icon(ui, "down", profile.right_center() - vec2(L, 0.), L, INK);
+
                     if let Some(room) = &self.room {
-                        ui.add_space(12.);
-                        ui.label(RichText::new("Текущая комната").color(DIM));
-                        if ui
-                            .add(Button::new(room.title(&a.data)).frame(false).truncate())
-                            .clicked()
-                        {
-                            a.selection = None;
+                        section(ui, "Текущая комната", false);
+                        let row = line_area(ui, COMPACT);
+                        if button(ui, "current-room", row, Color32::TRANSPARENT).clicked() {
+                            self.drawer = false;
+                            a.selection = None
                         }
+                        limited(
+                            ui,
+                            row.shrink2(vec2(M, 0.)),
+                            &room.title(&a.data),
+                            BODY,
+                            false,
+                            INK,
+                        );
                     }
-                    ui.add_space(15.);
-                    ui.label(RichText::new("Контакты").color(DIM));
+                    section(ui, "Контакты", true);
                     let mut book: Vec<_> = a
                         .data
                         .contacts
@@ -621,178 +654,164 @@ impl App {
                     book.extend(a.chats.others(&a.data.contacts));
                     for (i, p) in book.into_iter().enumerate() {
                         if i == n {
-                            ui.add_space(10.);
-                            ui.label(RichText::new("Сообщения").color(DIM));
+                            section(ui, "Сообщения", false)
                         }
-                        ui.push_id(&p.id, |ui| {
-                            ui.horizontal(|ui| {
-                                let selected = a.selection.as_ref() == Some(&p.id);
-                                let (row, name) =
-                                    ui.allocate_exact_size(vec2(126., 30.), Sense::click());
-                                if selected || name.hovered() {
-                                    fill(ui, row, PANEL);
-                                }
-                                let index = usize::from_str_radix(p.id.get(..2).unwrap_or(""), 16)
-                                    .unwrap_or(1);
-                                crate::ui::avatar(ui, index, row.left(), row.center().y, 1.9);
-                                limited(
-                                    ui,
-                                    row.with_min_x(row.left() + 30.),
-                                    &p.name,
-                                    14.,
-                                    false,
-                                    INK,
-                                );
-                                if a.chats.unread(&p.id) {
-                                    ui.painter().circle_filled(
-                                        row.right_center() - vec2(4., 0.),
-                                        3.,
-                                        INK,
-                                    );
-                                }
-                                if name
-                                    .clone()
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    a.selection = Some(p.id.clone());
-                                }
-                                let more = side_button(ui, "more", "Меню контакта");
-                                if name.secondary_clicked()
-                                    || more.clicked()
-                                    || more.secondary_clicked()
-                                {
-                                    a.menu = Some(p.clone());
-                                }
-                            })
-                        });
-                    }
-                    ui.add_space(12.);
-                    ui.horizontal(|ui| {
-                        let (heading, _) = ui.allocate_exact_size(vec2(126., 30.), Sense::hover());
-                        text(ui, heading.left_center(), "Комнаты", 14., false, DIM);
-                        if side_button(ui, "plus", "Создать комнату или войти по ссылке").clicked()
-                        {
-                            a.selection = None;
-                            a.saved_menu = Some("new".into());
+                        let row = line_area(ui, COMPACT);
+                        let (name, more, mut bounds) = side_row(
+                            ui,
+                            row,
+                            &p.id,
+                            a.selection.as_ref() == Some(&p.id),
+                            "Меню контакта",
+                        );
+                        let index =
+                            usize::from_str_radix(p.id.get(..2).unwrap_or(""), 16).unwrap_or(1);
+                        crate::ui::avatar(ui, index, row.left() + M, row.center().y, 2.4);
+                        if a.chats.unread(&p.id) {
+                            ui.painter()
+                                .circle_filled(bounds.right_center() - vec2(M, 0.), S, INK);
+                            bounds.max.x -= L;
                         }
-                    });
-                    if !a.data.invites.is_empty() {
-                        ui.small("Приглашения");
-                    }
-                    for inv in a.data.invites.clone() {
-                        let wave = ui.input(|i| (i.time * 2.7).sin() * 0.5 + 0.5) as f32;
-                        let (r, _) = ui.allocate_exact_size(vec2(164., 38.), Sense::hover());
-                        let mut mesh = Mesh::default();
-                        for (pos, amount) in [
-                            (r.left_top(), 1.),
-                            (r.right_top(), 0.25),
-                            (r.right_bottom(), 0.25),
-                            (r.left_bottom(), 1.),
-                        ] {
-                            mesh.colored_vertex(
-                                pos,
-                                Color32::from_rgb(
-                                    27,
-                                    (48. + amount * (30. + wave * 39.)) as u8,
-                                    46,
-                                ),
-                            );
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(2, 3, 0);
-                        ui.painter().add(mesh);
                         limited(
                             ui,
-                            rect(r.left() + 6., r.top() + 7., 92., 24.),
-                            &inv.name,
-                            14.,
+                            bounds.with_min_x(row.left() + CONTROL),
+                            &p.name,
+                            BODY,
                             false,
                             INK,
                         );
-                        for (idx, accept) in [false, true].into_iter().enumerate() {
-                            let b =
-                                rect(r.right() - 63. + 31. * idx as f32, r.top() + 2., 31., 34.);
-                            icon(
-                                ui,
-                                if accept { "enter" } else { "close" },
-                                b.center(),
-                                14.,
-                                INK,
-                            );
-                            let resp = hit(ui, ("inv", &inv.id, idx), b).on_hover_text(if accept {
-                                "Войти"
+                        if name.clicked() {
+                            self.drawer = false;
+                            a.selection = Some(p.id.clone())
+                        }
+                        if name.secondary_clicked() || more.clicked() || more.secondary_clicked() {
+                            self.drawer = false;
+                            a.menu = Some(p)
+                        }
+                    }
+                    ui.add_space(L);
+                    let heading = line_area(ui, COMPACT);
+                    if button(ui, "rooms", heading, Color32::TRANSPARENT)
+                        .on_hover_text("Создать комнату или войти по ссылке")
+                        .clicked()
+                    {
+                        a.selection = None;
+                        self.drawer = false;
+                        a.saved_menu = Some("new".into());
+                    }
+                    text(
+                        ui,
+                        heading.left_center() + vec2(M, 0.),
+                        "Комнаты",
+                        SMALL,
+                        false,
+                        INK,
+                    );
+                    icon(ui, "plus", heading.right_center() - vec2(L, 0.), L, INK);
+                    if !a.data.invites.is_empty() {
+                        section(ui, "Приглашения", false)
+                    }
+                    for inv in a.data.invites.clone() {
+                        let row = line_area(ui, CONTROL);
+                        self.invitation.paint(ui, row);
+                        let decline = row.with_max_x(row.left() + CONTROL);
+                        let accept = row.with_min_x(decline.right());
+                        let cancel =
+                            hit(ui, ("decline", &inv.id), decline).on_hover_text("Отклонить");
+                        let join = hit(ui, ("accept", &inv.id), accept);
+                        icon(
+                            ui,
+                            "close",
+                            decline.center(),
+                            12.,
+                            if cancel.hovered() || cancel.has_focus() {
+                                RED
                             } else {
-                                "Отклонить"
-                            });
-                            if resp.clicked() && (!accept || self.room.is_none()) {
-                                a.answer(&inv.id, accept);
-                            }
-                            if resp.secondary_clicked() {
-                                a.menu = Some(Person {
-                                    id: inv.sender.clone(),
-                                    name: inv.name.clone(),
-                                    ..Default::default()
-                                })
+                                INK
+                            },
+                        );
+                        limited(
+                            ui,
+                            accept.with_max_x(accept.right() - CONTROL),
+                            &inv.name,
+                            BODY,
+                            false,
+                            INK,
+                        );
+                        if join.hovered() || join.has_focus() {
+                            icon(ui, "enter", row.right_center() - vec2(24., 0.), L, INK);
+                        }
+                        if cancel.clicked() {
+                            a.answer(&inv.id, false)
+                        }
+                        if join.clicked() {
+                            if self.room.is_none() {
+                                self.drawer = false;
+                                a.answer(&inv.id, true)
+                            } else {
+                                a.message = Some("Сначала выйдите из текущей комнаты".into())
                             }
                         }
-                        ui.ctx().request_repaint_after(Duration::from_millis(64));
+                        if cancel.secondary_clicked() || join.secondary_clicked() {
+                            self.drawer = false;
+                            a.menu = Some(Person {
+                                id: inv.sender,
+                                name: inv.name,
+                                ..Default::default()
+                            });
+                        }
+                        ui.add_space(S);
                     }
                     for own in [true, false] {
                         let mut first = true;
-                        let rooms = a.data.rooms.clone();
-                        for saved in rooms {
+                        for saved in a.data.rooms.clone() {
                             if (saved.owner == a.data.me) != own {
                                 continue;
                             }
                             if first {
-                                ui.small(if own { "Мои" } else { "Другие" });
-                                first = false;
+                                section(ui, if own { "Мои" } else { "Другие" }, false);
+                                first = false
                             }
-                            ui.push_id(&saved.id, |ui| {
-                                ui.horizontal(|ui| {
-                                    let active = self
-                                        .room
-                                        .as_ref()
-                                        .and_then(|r| r.net.as_ref())
-                                        .and_then(|n| n.saved_id.as_ref())
-                                        == Some(&saved.id);
-                                    let (bounds, row) =
-                                        ui.allocate_exact_size(vec2(126., 30.), Sense::click());
-                                    if active || row.hovered() {
-                                        fill(ui, bounds, PANEL);
-                                    }
-                                    limited(
-                                        ui,
-                                        bounds.with_max_x(bounds.right() - 24.),
-                                        &saved.title,
-                                        14.,
-                                        active,
-                                        INK,
-                                    );
-                                    text(
-                                        ui,
-                                        bounds.right_center() - vec2(17., 0.),
-                                        &saved.count.to_string(),
-                                        12.,
-                                        false,
-                                        DIM,
-                                    );
-                                    if row.clicked() {
-                                        a.selection = None;
-                                        if !active {
-                                            a.send(json!({"action":"room_enter","id":saved.id}));
-                                        }
-                                    }
-                                    if row.secondary_clicked()
-                                        || side_button(ui, "more", "Управление комнатой").clicked()
-                                    {
-                                        a.room_edit = saved.title.clone();
-                                        a.room_confirm = false;
-                                        a.saved_menu = Some(saved.id.clone());
-                                    }
-                                });
-                            });
+                            let active = self
+                                .room
+                                .as_ref()
+                                .and_then(|r| r.net.as_ref())
+                                .and_then(|n| n.saved_id.as_ref())
+                                == Some(&saved.id);
+                            let row = line_area(ui, COMPACT);
+                            let (name, more, bounds) =
+                                side_row(ui, row, &saved.id, active, "Управление комнатой");
+                            limited(
+                                ui,
+                                bounds.with_max_x(bounds.right() - 24.),
+                                &saved.title,
+                                BODY,
+                                active,
+                                INK,
+                            );
+                            ui.painter().text(
+                                bounds.right_center(),
+                                Align2::RIGHT_CENTER,
+                                saved.count,
+                                font(SMALL, false),
+                                DIM,
+                            );
+                            if name.clicked() {
+                                self.drawer = false;
+                                a.selection = None;
+                                if !active {
+                                    a.send(json!({"action":"room_enter","id":saved.id}));
+                                }
+                            }
+                            if name.secondary_clicked()
+                                || more.clicked()
+                                || more.secondary_clicked()
+                            {
+                                self.drawer = false;
+                                a.room_edit = saved.title;
+                                a.room_confirm = false;
+                                a.saved_menu = Some(saved.id);
+                            }
                         }
                     }
                     if a.data.contacts.iter().any(|c| c.blocked == 1) {
@@ -811,23 +830,22 @@ impl App {
                         });
                     }
                 });
-            },
-        );
+        });
 
-        r.with_min_x(208.)
+        r.with_min_x(side.right())
     }
     pub fn lobby(&mut self, ui: &mut Ui, r: Rect) {
         let x = r.left();
         let w = r.width();
-        let y = r.center().y - 60.;
+        let y = r.center().y - LARGE - S;
         {
             if label_button(
                 ui,
-                rect(x, y, w, 48.),
+                rect(x, y, w, LARGE),
                 "Создать комнату",
                 "plus",
-                c(0x333337),
-                15.,
+                HOVER,
+                SUBTITLE,
             )
             .clicked()
             {
@@ -835,11 +853,11 @@ impl App {
             }
             if label_button(
                 ui,
-                rect(x, y + 58., w, 48.),
+                rect(x, y + LARGE + M, w, LARGE),
                 "Войти в комнату",
                 "enter",
                 PANEL,
-                15.,
+                SUBTITLE,
             )
             .clicked()
             {
@@ -848,9 +866,9 @@ impl App {
         }
         limited(
             ui,
-            rect(x, r.bottom() - 35., w, 30.),
+            rect(x, r.bottom() - COMPACT, w, COMPACT),
             self.status(),
-            13.,
+            SMALL,
             false,
             DIM,
         );
@@ -866,47 +884,94 @@ impl App {
             let mut host = false;
             let mut join = false;
             let mut copy = None;
-            let response=Modal::new(Id::new("saved-rooms")).show(ctx,|ui|{
-                ui.set_width(268.);
-                if menu=="new"{
-                    ui.strong("Комнаты");
-                    if ui.button("Создать временную комнату").clicked(){host=true;}
-                    if ui.button("Создать постоянную комнату").clicked(){a.room_edit.clear();a.saved_menu=Some("create".into());}
-                    if ui.button("Войти по ссылке").clicked(){join=true;}
-                }else if menu=="create"{
-                    ui.strong("Постоянная комната");
-                    ui.add(TextEdit::singleline(&mut a.room_edit).hint_text("Название комнаты").char_limit(32));
-                    if ui.add_enabled(!a.room_edit.trim().is_empty(),Button::new("Создать комнату")).clicked(){
-                        action=Some(json!({"action":"room_create","title":a.room_edit.trim()}));
+            let dismissed = dialog(ctx, "saved-rooms", |ui| {
+                if menu == "new" {
+                    ui.heading("Комнаты");
+                    if ui.button("Создать временную комнату").clicked() {
+                        host = true;
                     }
-                }else if let Some(s)=a.data.rooms.iter().find(|s|s.id==menu){
-                    let own=s.owner==a.data.me;
-                    ui.strong(&s.title);
-                    if ui.button("Скопировать ссылку").clicked(){copy=Some(s.link.clone());}
-                    if own||s.admin==1{
+                    if ui.button("Создать постоянную комнату").clicked() {
+                        a.room_edit.clear();
+                        a.saved_menu = Some("create".into());
+                    }
+                    if ui.button("Войти по ссылке").clicked() {
+                        join = true;
+                    }
+                } else if menu == "create" {
+                    ui.heading("Постоянная комната");
+                    ui.add(
+                        TextEdit::singleline(&mut a.room_edit)
+                            .hint_text("Название комнаты")
+                            .char_limit(32),
+                    );
+                    if ui
+                        .add_enabled(
+                            !a.room_edit.trim().is_empty(),
+                            Button::new("Создать комнату"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(json!({"action":"room_create","title":a.room_edit.trim()}));
+                    }
+                } else if let Some(s) = a.data.rooms.iter().find(|s| s.id == menu) {
+                    let own = s.owner == a.data.me;
+                    ui.add(Label::new(RichText::new(&s.title).heading()).truncate())
+                        .on_hover_text(&s.title);
+                    if ui.button("Скопировать ссылку").clicked() {
+                        copy = Some(s.link.clone());
+                    }
+                    if own || s.admin == 1 {
                         ui.add(TextEdit::singleline(&mut a.room_edit).char_limit(32));
-                        if ui.add_enabled(!a.room_edit.trim().is_empty()&&a.room_edit!=s.title,Button::new("Переименовать")).clicked(){action=Some(json!({"action":"room_rename","id":s.id,"title":a.room_edit}));}
-                        if ui.button("Заменить ссылку").clicked(){action=Some(json!({"action":"room_rotate","id":s.id}));}
+                        if ui
+                            .add_enabled(
+                                !a.room_edit.trim().is_empty() && a.room_edit != s.title,
+                                Button::new("Переименовать"),
+                            )
+                            .clicked()
+                        {
+                            action =
+                                Some(json!({"action":"room_rename","id":s.id,"title":a.room_edit}));
+                        }
+                        if ui.button("Заменить ссылку").clicked() {
+                            action = Some(json!({"action":"room_rotate","id":s.id}));
+                        }
                     }
-                    if own{
-                        ScrollArea::vertical().max_height(142.).show(ui,|ui|{
-                        for m in &s.members{
-                            if m.id!=a.data.me&&ui.button(format!("{} · {}",m.name,if m.admin==1{"Снять администратора"}else{"Назначить администратором"})).clicked(){action=Some(json!({"action":"room_admin","id":s.id,"target":m.id,"enabled":m.admin==0}));}
-                        }});
+                    if own {
+                        ScrollArea::vertical().max_height((ctx.screen_rect().height()-372.).clamp(40.,144.)).show(ui,|ui|{
+                            for m in s.members.iter().filter(|m|m.id!=a.data.me){
+                                let label=if m.admin==1 {"Снять администратора"}else{"Назначить администратором"};
+                                if ui.button(format!("{} · {label}",m.name)).clicked(){
+                                    action=Some(json!({"action":"room_admin","id":s.id,"target":m.id,"enabled":m.admin==0}));
+                                }
+                            }
+                        });
                     }
-                    if ui.button(if a.room_confirm{"Подтвердить"}else if own{"Удалить комнату для всех"}else{"Покинуть комнату навсегда"}).clicked(){
-                        if a.room_confirm{action=Some(json!({"action":if own{"room_delete"}else{"room_forget"},"id":s.id}));}else{a.room_confirm=true;}
+                    if ui
+                        .button(if a.room_confirm {
+                            "Подтвердить"
+                        } else if own {
+                            "Удалить комнату для всех"
+                        } else {
+                            "Покинуть комнату навсегда"
+                        })
+                        .clicked()
+                    {
+                        if a.room_confirm {
+                            action = Some(
+                                json!({"action":if own{"room_delete"}else{"room_forget"},"id":s.id}),
+                            );
+                        } else {
+                            a.room_confirm = true;
+                        }
                     }
-                }else{close=true;}
-                if ui.button("Отмена").clicked(){close=true;}
+                } else {
+                    close = true;
+                }
+                if ui.button("Отмена").clicked() {
+                    close = true;
+                }
             });
-            if response.should_close()
-                || close
-                || action.is_some()
-                || host
-                || join
-                || copy.is_some()
-            {
+            if dismissed || close || action.is_some() || host || join || copy.is_some() {
                 a.saved_menu = None;
             }
             if let Some(link) = copy {
@@ -924,19 +989,32 @@ impl App {
             return;
         }
         if let Some(person) = a.remove.clone() {
-            Modal::new(Id::new("delete")).show(ctx, |ui| {
+            let dismissed = dialog(ctx, "delete", |ui| {
                 ui.label(format!("Удалить «{}» из контактов?", person.name));
+
                 ui.horizontal(|ui| {
-                    if ui.button("Отмена").clicked() {
+                    if ui
+                        .add_sized([140., CONTROL], Button::new("Отмена"))
+                        .clicked()
+                    {
                         a.remove = None;
                     }
-                    if ui.button("Удалить").clicked() {
+                    if ui
+                        .add_sized(
+                            [140., CONTROL],
+                            Button::new(RichText::new("Удалить").color(RED)).fill(OFF),
+                        )
+                        .clicked()
+                    {
                         a.send(json!({"action":"remove","target":person.id}));
                         a.remove = None;
                         a.selection = None;
                     }
                 });
             });
+            if dismissed {
+                a.remove = None;
+            }
             return;
         }
         if let Some(p) = a.menu.clone() {
@@ -944,8 +1022,9 @@ impl App {
             let added = existing.is_some_and(|v| v.contact == 1);
             let blocked = existing.is_some_and(|v| v.blocked == 1);
             let mut invite = false;
-            let response = Modal::new(Id::new("contact")).show(ctx, |ui| {
-                ui.strong(&p.name);
+            let dismissed = dialog(ctx, "contact", |ui| {
+                ui.add(Label::new(RichText::new(&p.name).heading()).truncate())
+                    .on_hover_text(&p.name);
                 if added {
                     if (self.room.is_none()
                         || self
@@ -964,7 +1043,10 @@ impl App {
                         invite = true;
                         a.menu = None;
                     }
-                    if ui.button("Удалить контакт").clicked() {
+                    if ui
+                        .button(RichText::new("Удалить контакт").color(RED))
+                        .clicked()
+                    {
                         a.remove = Some(p.clone());
                         a.menu = None;
                     }
@@ -987,7 +1069,7 @@ impl App {
                     a.menu = None;
                 }
             });
-            if response.should_close() {
+            if dismissed {
                 a.menu = None;
             }
             if invite {
@@ -1002,7 +1084,7 @@ impl App {
                 ViewportId::from_hash_of("invitation"),
                 ViewportBuilder::default()
                     .with_title("Звонилка · Приглашение")
-                    .with_inner_size([316., 96.])
+                    .with_inner_size([352., 96.])
                     .with_always_on_top()
                     .with_active(false)
                     .with_resizable(false),
@@ -1011,24 +1093,38 @@ impl App {
                         a.alert = None;
                     }
                     CentralPanel::default()
-                        .frame(Frame::NONE.fill(BG).inner_margin(12.))
+                        .frame(Frame::NONE.fill(BG).inner_margin(M))
                         .show(ctx, |ui| {
-                            ui.label(
-                                RichText::new(format!("{} приглашает в комнату", inv.name))
-                                    .size(15.),
+                            ui.spacing_mut().item_spacing = Vec2::splat(M);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!("{} приглашает в комнату", inv.name))
+                                        .font(font(SUBTITLE, true)),
+                                )
+                                .truncate(),
                             );
-                            ui.add_space(8.);
                             ui.horizontal(|ui| {
-                                if ui.button("Отклонить").clicked() {
+                                if ui
+                                    .add_sized([104., CONTROL], Button::new("Отклонить"))
+                                    .clicked()
+                                {
                                     a.answer(&inv.id, false);
                                 }
                                 if ui
-                                    .add_enabled(self.room.is_none(), Button::new("Войти"))
+                                    .add_enabled(
+                                        self.room.is_none(),
+                                        Button::new("Войти")
+                                            .min_size(vec2(96., CONTROL))
+                                            .fill(GREEN_BG),
+                                    )
                                     .clicked()
                                 {
                                     a.answer(&inv.id, true);
                                 }
-                                if ui.button("Блокировать").clicked() {
+                                if ui
+                                    .add_sized([120., CONTROL], Button::new("Блокировать"))
+                                    .clicked()
+                                {
                                     a.send(json!({"action":"block","target":inv.sender}));
                                 }
                             });

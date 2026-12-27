@@ -472,7 +472,7 @@ impl Journal {
         .unwrap()
     }
 }
-const VERSION: [u8; 3] = [0, 9, 1];
+const VERSION: [u8; 3] = [0, 9, 2];
 
 #[cfg(test)]
 mod tests {

@@ -4,6 +4,7 @@ struct UiTest {
     app: App,
     time: f64,
     height: f32,
+    width: Option<f32>,
 }
 impl UiTest {
     fn new() -> Self {
@@ -17,6 +18,7 @@ impl UiTest {
             },
             time: 0.,
             height: 580.,
+            width: None,
         };
         test.frame(vec![]);
         test
@@ -28,11 +30,11 @@ impl UiTest {
                 screen_rect: Some(paint::rect(
                     0.,
                     0.,
-                    if self.app.account.signed() {
-                        685.
+                    self.width.unwrap_or(if self.app.account.signed() {
+                        688.
                     } else {
-                        414.
-                    },
+                        416.
+                    }),
                     self.height,
                 )),
                 events,
@@ -59,7 +61,7 @@ impl UiTest {
 #[test]
 fn home_settings_call_controls_and_leave() {
     let mut t = UiTest::new();
-    t.click(135., 222.);
+    t.click(135., 264.);
     t.frame(vec![Event::Text("Тест".into())]);
     assert_eq!(t.app.prefs.name, "Тест");
     t.click(133., 24.);
@@ -68,17 +70,17 @@ fn home_settings_call_controls_and_leave() {
     assert!(!t.app.prefs.filters);
     t.click(211., 539.);
     assert!(!t.app.settings);
-    t.click(192., 296.);
+    t.click(192., 332.);
     assert!(t.app.room.is_some());
     t.click(179., 521.);
     assert!(t.app.room.as_ref().unwrap().mute);
-    t.click(135., 544.);
+    t.click(135., 540.);
     assert!(t.app.prefs.radio);
     t.click(293., 530.);
     assert!(t.app.room.as_ref().unwrap().deaf);
     t.click(358., 529.);
     assert!(t.app.room.is_none());
-    t.click(216., 351.);
+    t.click(216., 390.);
     assert!(t.app.room.is_some());
 }
 #[test]
@@ -86,9 +88,9 @@ fn version_opens_demo_and_member_volume_changes_on_hover() {
     let mut t = UiTest::new();
     t.click(53., 542.);
     assert!(t.app.room.as_ref().unwrap().demo);
-    t.click(305., 164.);
+    t.click(317., 152.);
     assert_eq!(t.app.room.as_ref().unwrap().members[0].volume, 150);
-    t.click(231., 164.);
+    t.click(244., 152.);
     assert_eq!(t.app.room.as_ref().unwrap().members[0].volume, 0);
     t.click(133., 24.);
     assert!(t.app.settings);
@@ -175,7 +177,7 @@ fn optional_account_returns_to_guest_home() {
     assert_eq!(t.app.prefs.name, "Гость");
     t.click(184., 425.);
     assert!(!t.app.account.open);
-    t.click(192., 296.);
+    t.click(192., 332.);
     assert!(t.app.room.is_some());
 }
 
@@ -187,7 +189,7 @@ fn signed_in_sidebar_selects_contact_and_menu_without_calling() {
     t.click(65., 146.);
     assert!(t.app.account.selection.is_some());
     assert!(t.app.room.is_none());
-    t.click(158., 146.);
+    t.click(184., 146.);
     assert!(t.app.account.menu.is_some());
     assert!(t.app.room.is_none());
 }
@@ -199,7 +201,7 @@ fn room_plus_returns_to_lobby_without_starting_a_call() {
     t.frame(vec![]);
     t.click(65., 146.);
     assert!(t.app.account.selection.is_some());
-    t.click(154., 185.);
+    t.click(184., 192.);
     assert!(t.app.account.selection.is_none());
     assert!(t.app.room.is_none());
 }
@@ -239,4 +241,50 @@ fn signed_chat_sends_with_button_and_enter() {
     assert_eq!(chat.lines[3].text, "Второе");
     assert!(chat.pending());
     crate::chat::check_saved(chat);
+}
+#[test]
+fn invitation_row_accepts_except_for_the_left_cross() {
+    for (x, expected) in [(28., "decline"), (58., "accept"), (182., "accept")] {
+        let mut t = UiTest::new();
+        t.app.account.fixture();
+        t.frame(vec![]);
+        t.click(x, 264.);
+        let request = t.app.account.queued.unwrap();
+        assert_eq!(request["action"], expected);
+        assert_eq!(request["id"], "b".repeat(32));
+    }
+}
+#[test]
+fn compact_navigation_opens_a_chat_without_triggering_the_lobby() {
+    let mut t = UiTest::new();
+    t.width = Some(370.);
+    t.app.account.fixture();
+    t.frame(vec![]);
+    t.click(24., 24.);
+    assert!(t.app.drawer);
+    t.click(84., 148.);
+    assert!(!t.app.drawer);
+    assert!(t.app.account.selection.is_some() && t.app.room.is_none());
+}
+#[test]
+fn radio_standby_is_silent_and_not_muted() {
+    let mut t = UiTest::new();
+    t.app.room = Some(Room::example());
+    t.app.prefs.radio = true;
+    t.app.editing_key = true;
+    t.frame(vec![]);
+    let room = t.app.room.as_ref().unwrap();
+    let me = room.members.iter().find(|m| m.me).unwrap();
+    assert!(!room.talking && !me.muted && me.level == 0.);
+    t.app.room.as_mut().unwrap().mute = true;
+    t.frame(vec![]);
+    assert!(
+        t.app
+            .room
+            .as_ref()
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| m.me && m.muted)
+    );
 }

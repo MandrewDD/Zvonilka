@@ -367,7 +367,7 @@ impl Context {
                     return true
                 },
                 _=timer.tick()=>{
-                    let m=self.audio.muted.load(Ordering::Relaxed);
+                    let m=self.audio.reported_muted.load(Ordering::Relaxed);
                     for (i,lane) in lanes.iter_mut().enumerate(){
                         while lane.pending.front().is_some_and(|(_,t)| t.elapsed()>=TTL){
                             lane.pending.pop_front();
@@ -479,7 +479,7 @@ impl Context {
                     if let Some(playout)=self.out.lock().unwrap().as_ref(){
                         playout.metrics(&mut stats.metrics);
                     }
-                    self.journal.record(&stats,muted);
+                    self.journal.record(&stats,self.audio.muted.load(Ordering::Relaxed));
                     self.status.send_replace(stats.clone());
                     let index=PATHS.iter().position(|p|Some(*p)==stats.path).unwrap_or(WS);
                     let lane=&lanes[index];
@@ -518,14 +518,14 @@ impl Context {
                     },
                     Event::Stage(path,stage)=>{
                         stats.stages[usize::from(path==Path::Turn)]=stage;
-                        self.journal.record(&stats,muted);
+                        self.journal.record(&stats,self.audio.muted.load(Ordering::Relaxed));
                     },
                     Event::Up(path,tx,tls)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
                         lanes[i].tx=Some(tx);
                         if path==Path::Turn{stats.tls=tls;}
                         if i==QUIC{stats.iroh="проверка";pong_count=0;}else{stats.stages[i]=Stage::Connected;}
-                        self.journal.record(&stats,muted);
+                        self.journal.record(&stats,self.audio.muted.load(Ordering::Relaxed));
                     },
                     Event::Down(path)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
@@ -534,7 +534,7 @@ impl Context {
                         if i==0{stats.direct="нет ответа";}
                         if i==1{stats.turn="нет ответа";}
                         if i==WS {stats.signal_down=true;}else if i==QUIC{stats.iroh="нет ответа";advertised=None;}else{stats.stages[i]=stats.stages[i].down();}
-                        self.journal.record(&stats,muted);
+                        self.journal.record(&stats,self.audio.muted.load(Ordering::Relaxed));
                     },
                     Event::Data(path,data)=>{
                         let i=PATHS.iter().position(|p|*p==path).unwrap();
@@ -560,7 +560,7 @@ impl Context {
                             Signal::Diag(msg)=>self.journal.receive(msg,lanes[i].rtt),
                             Signal::Ping(id,m)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}
-                                lanes[i].control(&mut ch,&Signal::Pong(id,self.audio.muted.load(Ordering::Relaxed)));
+                                lanes[i].control(&mut ch,&Signal::Pong(id,self.audio.reported_muted.load(Ordering::Relaxed)));
                             },
                             Signal::Pong(id,m) if lanes[i].answered(id)=>{
                                 if let Some((_,mute))=&mut stats.remote{*mute=m;}

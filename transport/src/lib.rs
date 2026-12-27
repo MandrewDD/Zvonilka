@@ -253,8 +253,15 @@ pub struct Internet {
 }
 struct Audio {
     muted: AtomicBool,
+    reported_muted: AtomicBool,
     source: mpsc::Sender<Block>,
     sink: Mutex<std::sync::mpsc::Receiver<Block>>,
+}
+impl Audio {
+    fn set_microphone(&self, muted: bool, standby: bool) {
+        self.muted.store(muted || standby, Ordering::Relaxed);
+        self.reported_muted.store(muted, Ordering::Relaxed);
+    }
 }
 pub struct AudioIn(Arc<Audio>);
 impl AudioIn {
@@ -335,6 +342,7 @@ impl Internet {
             source,
             sink: Mutex::new(sink),
             muted: AtomicBool::new(true),
+            reported_muted: AtomicBool::new(true),
         });
         let journal = SessionJournal::default();
         let view = Arc::new(group::View::default());
@@ -387,7 +395,12 @@ impl Internet {
         AudioOut(self.shared.clone())
     }
     pub fn mute(&self, mute: bool) {
-        self.shared.muted.store(mute, Ordering::Relaxed);
+        self.set_microphone(mute, false);
+    }
+    /// Push-to-talk in standby is silent but appears available in the roster.
+    /// The sender and every outbound audio queue still use the stricter gate.
+    pub fn set_microphone(&self, muted: bool, standby: bool) {
+        self.shared.set_microphone(muted, standby);
     }
     pub fn is_muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
@@ -411,3 +424,28 @@ impl Drop for Internet {
 }
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[test]
+fn standby_blocks_pcm_without_reporting_mute() {
+    let (source, mut queue) = mpsc::channel(4);
+    let (_, sink) = std::sync::mpsc::sync_channel(1);
+    let shared = Arc::new(Audio {
+        source,
+        sink: Mutex::new(sink),
+        muted: AtomicBool::new(true),
+        reported_muted: AtomicBool::new(true),
+    });
+    let mic = AudioIn(shared.clone());
+    for (muted, standby) in [
+        (true, false),
+        (false, true),
+        (false, false),
+        (false, true),
+        (true, true),
+    ] {
+        shared.set_microphone(muted, standby);
+        mic.push([1; SIZE]);
+        assert_eq!(queue.try_recv().is_ok(), !muted && !standby);
+        assert_eq!(shared.reported_muted.load(Ordering::Relaxed), muted);
+    }
+}
