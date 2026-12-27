@@ -288,17 +288,36 @@ mod tests {
         assert_eq!(bob.lines.len(), 1);
         assert_eq!(bob.lines[0].text, "Привет!");
         assert!(bob.lines[0].unread);
-        assert!(bob.send(&account_id, "Alex", "Ответ"));
+        let stable = alice.lines[0].id.clone();
+        assert!(bob.respond(&account_id, "Alex", "Ответ", &format!("-{stable}")));
         exchange(&mut bob, &second);
         exchange(&mut bob, &second);
         exchange(&mut alice, &token);
         assert_eq!(alice.lines.len(), 2);
         assert!(!alice.lines[0].pending && !alice.lines[0].failed);
         assert_eq!(alice.lines[1].text, "Ответ");
+        assert_eq!(alice.lines[1].reply, format!("+{stable}"));
+        assert!(alice.act(&other, &stable, true, "edit", "Изменено"));
+        for _ in 0..2 {
+            exchange(&mut alice, &token);
+        }
+        exchange(&mut bob, &second);
+        assert_eq!(bob.lines[0].text, "Изменено");
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        assert!(alice.act(&other, &stable, true, "delete", ""));
+        for _ in 0..2 {
+            exchange(&mut alice, &token);
+        }
+        exchange(&mut bob, &second);
+        assert!(bob.lines[0].deleted && bob.lines[0].text.is_empty());
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        assert_eq!(alice.lines.len(), 1);
         sync(&second, json!({"action":"block","target":account_id}));
         assert!(alice.send(&other, "Alex", "Недоступно"));
         exchange(&mut alice, &token);
-        assert!(alice.lines[2].failed);
+        assert!(alice.lines[1].failed);
         assert!(matches!(
             Request::Logout {
                 token: token.clone()

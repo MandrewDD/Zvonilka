@@ -1,6 +1,8 @@
 package org.zvonilka.app;
 
 import android.app.Dialog;
+import android.app.AlertDialog;
+import android.content.*;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputFilter;
@@ -18,8 +20,10 @@ final class ChatDialog extends Dialog {
     private final Runnable invite;
     private LinearLayout history;
     private ScrollView scroll;
-    private EditText input;
-    private TextView status;
+    private EditText input,search;
+    private TextView status,context,find;
+    private JSONObject editing,reply;
+    private String original="";
     private JSONArray shown;
 
     ChatDialog(MainActivity a,Chats chats,String id,String name,Runnable call){
@@ -46,6 +50,21 @@ final class ChatDialog extends Dialog {
         TextView title=text(nick,18,0xffededee);title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        search=new EditText(getContext());search.setHint("Поиск по сообщениям…");
+        search.setSingleLine();search.setVisibility(View.GONE);search.setSaveEnabled(false);search.setTextSize(15);
+        root.addView(search,new LinearLayout.LayoutParams(-1,dp(46)));
+        find=text("Поиск",14,0xffbbbbc2);find.setGravity(Gravity.CENTER);
+        row.addView(find,new LinearLayout.LayoutParams(dp(60),dp(46)));
+        find.setOnClickListener(v->{
+            boolean open=search.getVisibility()!=View.VISIBLE;
+            search.setVisibility(open?View.VISIBLE:View.GONE);find.setText(open?"Готово":"Поиск");
+            if(open)search.requestFocus();else search.setText("");
+        });
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void afterTextChanged(android.text.Editable s){shown=null;refresh();}
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+        });
         if(invite!=null){
             TextView call=text("Создать комнату",14,0xffededee);
             call.setGravity(Gravity.CENTER);call.setBackgroundColor(0xff26262a);
@@ -57,13 +76,17 @@ final class ChatDialog extends Dialog {
         history=new LinearLayout(getContext());history.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(history);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        context=text("",14,0xffb7c7e4);context.setPadding(0,dp(8),0,dp(8));
+        context.setSingleLine(true);context.setEllipsize(TextUtils.TruncateAt.END);
+        context.setVisibility(View.GONE);context.setOnClickListener(v->clearContext());root.addView(context);
         status=text("",13,0xffbbbbc2);root.addView(status);
         LinearLayout bar=new LinearLayout(getContext());
         bar.setBackgroundColor(0xff19191d);
         input=new EditText(getContext());input.setBackgroundColor(0);input.setHint("Сообщение…");
         input.setPadding(dp(12),0,dp(4),0);
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setSingleLine();input.setTextSize(16);input.setSaveEnabled(false);
+        input.setSingleLine(false);input.setMaxLines(4);input.setTextSize(16);
+        input.setText(store.drafts.get(peer));input.setSelection(input.length());input.setSaveEnabled(false);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1024)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEND|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setOnEditorActionListener((v,action,event)->{
@@ -72,12 +95,12 @@ final class ChatDialog extends Dialog {
             }
             return false;
         });
-        bar.addView(input,new LinearLayout.LayoutParams(0,-1,1));
+        bar.addView(input,new LinearLayout.LayoutParams(0,-2,1));bar.setGravity(Gravity.CENTER_VERTICAL);bar.setMinimumHeight(dp(52));
         ImageButton send=new ImageButton(getContext());
         send.setImageResource(R.drawable.ic_send);send.setBackgroundColor(0);
         send.setContentDescription("Отправить");send.setOnClickListener(v->send());
         bar.addView(send,new LinearLayout.LayoutParams(dp(52),-1));
-        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(52)));
+        root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
         root.setOnApplyWindowInsetsListener((v,insets)->{
             v.setPadding(dp(16)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),
                 dp(16)+insets.getSystemWindowInsetRight(),dp(12)+insets.getSystemWindowInsetBottom());
@@ -85,9 +108,58 @@ final class ChatDialog extends Dialog {
         });
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        setOnDismissListener(d->store.focus(""));
+        setOnDismissListener(d->{
+            store.drafts.put(peer,editing==null?input.getText().toString():original);
+            store.focus("");
+        });
         store.focus(peer);
+        owner.getSystemService(android.app.NotificationManager.class).cancel(peer,869);
         refresh();
+    }
+    private String ref(JSONObject l){return (l.optBoolean("mine")?"+":"-")+l.optString("id");}
+    private void clearContext(){
+        if(editing!=null){input.setText(original);input.setSelection(input.length());}
+        editing=reply=null;context.setVisibility(View.GONE);
+    }
+    private void action(JSONObject l,String op){
+        try{
+            JSONObject cmd=new JSONObject().put("op",op).put("peer",peer).put("mine",l.optBoolean("mine")).put("id",l.optString("id"));
+            Social.change(owner,cmd,ok->{
+                if(!ok)Toast.makeText(owner,"Не удалось изменить сообщение",Toast.LENGTH_SHORT).show();
+                if(editing==l||reply==l)clearContext();
+                refresh();
+            });
+        }catch(JSONException ignored){}
+    }
+    private void menu(JSONObject l){
+        java.util.LinkedHashMap<String,String> items=new java.util.LinkedHashMap<>();
+        if(!l.optBoolean("deleted")){
+            items.put("reply","Ответить");items.put("copy","Копировать");
+            if(l.optBoolean("mine"))items.put("edit","Изменить");
+        }
+        if(l.optBoolean("failed"))items.put("retry","Повторить");
+        if(l.optBoolean("pending"))items.put("cancel","Отменить отправку");
+        else{
+            items.put("local","Удалить у себя");
+            if(l.optBoolean("mine")&&!l.optBoolean("deleted"))items.put("delete","Удалить у обоих");
+        }
+        new AlertDialog.Builder(getContext()).setItems(items.values().toArray(new String[0]),(d,i)->{
+            String op=items.keySet().toArray(new String[0])[i],s=l.optString("text");
+            if(op.equals("copy")){
+                owner.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Звонилка",s));return;
+            }
+            if(op.equals("reply")||op.equals("edit")){
+                clearContext();
+                if(op.equals("edit")){editing=l;original=input.getText().toString();input.setText(s);input.setSelection(input.length());}
+                else reply=l;
+                context.setText("×   "+(editing!=null?"Изменение":"Ответ")+" · "+s);
+                context.setVisibility(View.VISIBLE);input.requestFocus();
+                owner.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(input,0);return;
+            }
+            if(op.equals("retry")){action(l,op);return;}
+            new AlertDialog.Builder(getContext()).setMessage(items.get(op)+"?").setNegativeButton("Назад",null)
+                .setPositiveButton(items.get(op),(dlg,n)->action(l,op)).show();
+        }).show();
     }
     private void send(){
         if(!input.isEnabled())return;
@@ -95,10 +167,12 @@ final class ChatDialog extends Dialog {
         if(s.isEmpty())return;
         try{
             JSONObject cmd=new JSONObject().put("op","send").put("peer",peer).put("name",nick).put("text",s);
+            if(editing!=null)cmd.put("op","edit").put("id",editing.getString("id")).put("mine",true);
+            if(reply!=null)cmd.put("reply",ref(reply));
             input.setEnabled(false);
             Social.change(owner,cmd,ok->{
                 input.setEnabled(true);
-                if(ok){input.setText("");refresh();scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
+                if(ok){find.setText("Поиск");search.setVisibility(View.GONE);search.setText("");input.setText("");clearContext();store.drafts.remove(peer);refresh();scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
                 else Toast.makeText(owner,"Сообщение не сохранено. Проверьте длину и место на устройстве",Toast.LENGTH_LONG).show();
             });
         }catch(JSONException ignored){}
@@ -111,19 +185,40 @@ final class ChatDialog extends Dialog {
         if(shown==lines)return;
         boolean bottom=shown==null||!scroll.canScrollVertically(1);
         shown=lines;history.removeAllViews();
+        java.util.HashMap<String,String> quotes=new java.util.HashMap<>();
+        for(int i=0;i<lines.length();i++){
+            JSONObject l=lines.optJSONObject(i);
+            if(peer.equals(l.optString("peer"))&&!l.optBoolean("deleted"))quotes.put(ref(l),l.optString("text"));
+        }
+        String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+        java.text.DateFormat date=new java.text.SimpleDateFormat("dd.MM HH:mm",java.util.Locale.getDefault());
         for(int i=0;i<lines.length();i++){
             JSONObject l=lines.optJSONObject(i);
             if(!peer.equals(l.optString("peer")))continue;
             boolean mine=l.optBoolean("mine"),failed=l.optBoolean("failed");
-            String note=failed?" · не доставлено":l.optBoolean("pending")?" · в очереди":mine?" · доставлено":"";
-            TextView label=text((mine?"Вы":nick)+note,13,failed?0xffff9292:0xffa4a4ab);
-            label.setPadding(0,dp(12),0,dp(2));history.addView(label);
+            if(l.optBoolean("deleted")&&!(mine&&failed))continue;
+            if(!query.isEmpty()&&!l.optString("text").toLowerCase(java.util.Locale.ROOT).contains(query))continue;
+            LinearLayout tile=new LinearLayout(getContext());tile.setOrientation(LinearLayout.VERTICAL);
+            tile.setPadding(dp(10),dp(4),dp(10),dp(4));tile.setBackgroundColor(mine?0xff202125:0xff161618);
+            LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);
+            layout.setMargins(mine?dp(22):0,dp(8),mine?0:dp(22),0);history.addView(tile,layout);
+            String note=l.optBoolean("deleted")?" · удаление не доставлено":failed?" · не доставлено":l.optBoolean("pending")?" · в очереди":mine?" · доставлено":"";
+            String stamp=date.format(new java.util.Date(l.optLong("time")*1000));
+            if(l.optInt("revision")>0&&!l.optBoolean("deleted"))stamp+=" · изм.";
+            TextView label=text((mine?"Вы":nick)+" · "+stamp+note+"    •••",13,failed?0xffff9292:0xffa4a4ab);
+            label.setPadding(0,dp(5),0,dp(6));tile.addView(label);
+            label.setOnClickListener(v->menu(l));
+            if(!l.optString("reply").isEmpty()){
+                TextView quote=text("↳ "+quotes.getOrDefault(l.optString("reply"),"Сообщение удалено"),14,0xffa4a4ab);
+                quote.setSingleLine(true);quote.setEllipsize(TextUtils.TruncateAt.END);tile.addView(quote);
+            }
             TextView body=text(l.optString("text"),16,0xffededee);
-            body.setTextIsSelectable(true);body.setPadding(0,0,0,dp(5));history.addView(body);
+            body.setOnLongClickListener(v->{menu(l);return true;});
+            body.setTextIsSelectable(false);body.setPadding(0,0,0,dp(5));tile.addView(body);
         }
-        if(history.getChildCount()==0)history.addView(text("История хранится на этом устройстве",14,0xffa4a4ab));
+        if(history.getChildCount()==0)history.addView(text(query.isEmpty()?"История хранится на этом устройстве":"Совпадений нет",14,0xffa4a4ab));
         if(bottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
-        if(store.unread(peer))try{
+        if(query.isEmpty()&&store.unread(peer))try{
             Social.change(owner,new JSONObject().put("op","read").put("peer",peer),ok->{});
         }catch(JSONException ignored){}
     }

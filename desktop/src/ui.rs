@@ -66,6 +66,10 @@ impl App {
                 .on_hover_text(*desc)
                 .clicked()
             {
+                #[cfg(windows)]
+                if *kind == "min" && self.prefs.to_tray && self.tray.hide() {
+                    continue;
+                }
                 ui.ctx().send_viewport_cmd(command.clone());
             }
             icon(ui, kind, area.center(), L, INK);

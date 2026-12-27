@@ -127,7 +127,7 @@ impl Panel {
         self.note = "Подождите…".into();
         self.busy = Some(std::thread::spawn(move || req.run()));
     }
-    pub fn poll(&mut self, ctx: &Context) {
+    pub fn poll(&mut self, ctx: &Context, prefs: &Preferences) {
         let Some(job) = self.busy.as_ref() else {
             return;
         };
@@ -160,7 +160,12 @@ impl Panel {
                         .map(|t| t.min(Instant::now() + Duration::from_secs(10)));
                 }
                 self.data = data;
-                if let Some(invite) = self.data.invites.first() {
+                if let Some(invite) = self
+                    .data
+                    .invites
+                    .iter()
+                    .find(|v| prefs.notify_invites && !prefs.quiet.contains(&v.sender))
+                {
                     if invite.id != self.last_invite {
                         self.last_invite = invite.id.clone();
                         self.alert = Some(Instant::now() + Duration::from_secs(9));
@@ -466,6 +471,8 @@ impl App {
                 self.account.open = false;
                 self.drawer = false;
                 self.settings = false;
+                #[cfg(windows)]
+                self.tray.show();
                 self.online(Some(&link));
             }
             return;
@@ -575,7 +582,10 @@ impl App {
         let busy = !a.last_slot.is_empty()
             || !a.data.invites.is_empty()
             || !a.last_room.is_empty() && a.renew_until.is_some_and(|d| d > Instant::now());
-        let secs = zvonilka_net::events::interval(recent, busy, zvonilka_net::events::online());
+        let mut secs = zvonilka_net::events::interval(recent, busy, zvonilka_net::events::online());
+        if a.chats.state.as_ref().is_some_and(|c| c.pending()) {
+            secs = secs.min(45);
+        }
         a.next = Some(
             Instant::now() + Duration::from_secs(if live.is_some() { secs.min(45) } else { secs }),
         );
@@ -1025,6 +1035,22 @@ impl App {
             let dismissed = dialog(ctx, "contact", |ui| {
                 ui.add(Label::new(RichText::new(&p.name).heading()).truncate())
                     .on_hover_text(&p.name);
+                let quiet = self.prefs.quiet.contains(&p.id);
+                if ui
+                    .button(if quiet {
+                        "Включить уведомления"
+                    } else {
+                        "Отключить уведомления"
+                    })
+                    .clicked()
+                {
+                    if quiet {
+                        self.prefs.quiet.remove(&p.id);
+                    } else {
+                        self.prefs.quiet.insert(p.id.clone());
+                    }
+                    a.menu = None;
+                }
                 if added {
                     if (self.room.is_none()
                         || self
@@ -1077,7 +1103,16 @@ impl App {
             }
             return;
         }
-        if let Some(inv) = a.data.invites.first().cloned()
+        if let Some(inv) = a
+            .data
+            .invites
+            .iter()
+            .find(|v| {
+                v.id == a.last_invite
+                    && self.prefs.notify_invites
+                    && !self.prefs.quiet.contains(&v.sender)
+            })
+            .cloned()
             && a.alert.is_some_and(|t| t > Instant::now())
         {
             ctx.show_viewport_immediate(

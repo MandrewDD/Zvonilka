@@ -8,6 +8,10 @@ public final class PushService extends FirebaseMessagingService {
         Social.register(this,token);
     }
     @Override public void onMessageReceived(RemoteMessage msg) {
-        if("invites".equals(msg.getData().get("sync"))) Social.wake(this);
+        String kind=msg.getData().get("sync");
+        if("invites".equals(kind)||"chat".equals(kind)){
+            Native.init(getApplicationContext());
+            Social.wake(this,"chat".equals(kind));
+        }
     }
 }

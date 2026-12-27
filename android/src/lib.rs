@@ -302,10 +302,23 @@ pub extern "system" fn Java_org_zvonilka_app_Native_chat(
         }
         let dirty = match cmd["op"].as_str()? {
             "send" => {
-                if !chat.send(
+                if !chat.respond(
                     cmd["peer"].as_str()?,
                     cmd["name"].as_str()?,
                     cmd["text"].as_str()?,
+                    cmd["reply"].as_str().unwrap_or(""),
+                ) {
+                    return None;
+                }
+                true
+            }
+            op @ ("local" | "retry" | "cancel" | "edit" | "delete") => {
+                if !chat.act(
+                    cmd["peer"].as_str()?,
+                    cmd["id"].as_str()?,
+                    cmd["mine"].as_bool()?,
+                    op,
+                    cmd["text"].as_str().unwrap_or(""),
                 ) {
                     return None;
                 }

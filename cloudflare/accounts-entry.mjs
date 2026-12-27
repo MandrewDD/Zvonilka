@@ -8,6 +8,10 @@ export class ChatBox extends DurableObject {
   devices=new Map();
   pending=new Map();
   receipts=new Map();
+  // Coalesce retries until a sleeping device supplies a key. A new
+  // encrypted packet gets its own wake so a cold start need not poll.
+  wakeAfter=0;
+  packetWakeAfter=0;
 
   fetch(request){
     const device=request.headers.get("X-Device");
@@ -55,7 +59,7 @@ export class ChatBox extends DurableObject {
       const item=this.pending.get(k);
       if(!item||item.dest!==key||item.device!==device)continue;
       this.pending.delete(k);
-      this.receipts.set(k,{until:now+90});
+      this.receipts.set(k,{until:now+90,dest:item.dest});
       if(this.receipts.size>512)this.receipts.delete(this.receipts.keys().next().value);
     }
     const inbox=[];
@@ -73,18 +77,32 @@ export class ChatBox extends DurableObject {
     const live=this.sockets(now);
     for(const {device,key} of live)if(key&&!this.devices.has(device))this.devices.set(device,{key,until:now+1});
     const devices=Array.from(this.devices.entries()).sort((a,b)=>b[1].until-a[1].until);
+    const confirmed=Object.fromEntries(delivered.map(id=>[id,this.receipts.get(from+":"+id).dest]));
+    let queuedOffline=false,missingDevice=false;
     for(const packet of packets){
+      if(typeof packet.replaces==="string"&&/^[a-f0-9]{32}$/.test(packet.replaces)){
+        this.pending.delete(from+":"+packet.replaces);
+      }
       const {id,dest,body}=packet;
       const k=from+":"+id;
       if(this.receipts.has(k)||this.pending.has(k)||this.pending.size>=96)continue;
       const receiver=devices.find(([,d])=>d.key===dest);
-      if(!receiver)continue;
+      if(!receiver){missingDevice=true;continue;}
       const device=receiver[0];
+      if(!live.some(s=>s.device===device&&s.key===dest))queuedOffline=true;
       this.pending.set(k,{device,from,name,key,dest,body,id,until:now+18});
     }
     for(const {ws,device} of live)if(packets.some(p=>this.pending.get(from+":"+p.id)?.device===device)){
       try{ws.send("sync");}catch{}
     }
-    return {key:devices[0]?.[1].key||"",delivered};
+    const keyOut=devices[0]?.[1].key||"";
+    const needKey=!keyOut&&ids.some(id=>!delivered.includes(id));
+    const wake=((needKey||missingDevice)&&now>=this.wakeAfter)||
+      (queuedOffline&&now>=this.packetWakeAfter);
+    if(wake){
+      this.wakeAfter=now+45;
+      if(queuedOffline)this.packetWakeAfter=now+2;
+    }
+    return {key:keyOut,delivered,devices:confirmed,wake};
   }
 }

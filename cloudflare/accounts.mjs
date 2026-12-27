@@ -290,7 +290,7 @@ async function sync(env,request,x,now,ctx){
   const name=profile.results[0]?.name||"";
   // A chat outage must not turn a successfully claimed invitation into an error.
   let chat=null;
-  if(x.chat&&name&&env.CHAT)try{chat=await exchange(env,me,name,device,x.chat,now);}catch{}
+  if(x.chat&&name&&env.CHAT)try{chat=await exchange(env,me,name,device,x.chat,now,ctx);}catch{}
   return json({...directory,me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat});
 }
 
@@ -306,7 +306,7 @@ async function access(service,now){
   const data=Uint8Array.from(atob(service.private_key.replace(/-----[^-]+-----|\s/g,"")),c=>c.charCodeAt(0));
   const privateKey=await crypto.subtle.importKey("pkcs8",data,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);
   const signature=await crypto.subtle.sign("RSASSA-PKCS1-v1_5",privateKey,utf8.encode(unsigned));
-  const reply=await fetch(endpoint,{method:"POST",redirect:"error",body:new URLSearchParams({
+  const reply=await fetch(endpoint,{method:"POST",redirect:"manual",body:new URLSearchParams({
     grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion:unsigned+"."+b64url(signature)
   })});
   if(!reply.ok)throw Error("notification service");
@@ -314,7 +314,7 @@ async function access(service,now){
   cachedAccess={email:service.client_email,until:now+3300,token:access_token};
   return access_token;
 }
-async function notify(env,account,now){
+async function notify(env,account,now,kind="invites"){
   const devices=await db(env,`SELECT registration FROM push_devices JOIN sessions ON device=digest
     WHERE account_id=? AND expires>? ORDER BY expires DESC LIMIT 10`,account,now).all();
   if(!devices.results.length)return;
@@ -322,8 +322,8 @@ async function notify(env,account,now){
   const auth=await access(service,now);
   for(const {registration} of devices.results){
     const res=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(service.project_id)+"/messages:send",{
-      method:"POST",redirect:"error",headers:{Authorization:"Bearer "+auth,"Content-Type":"application/json"},
-      body:JSON.stringify({message:{token:registration,data:{sync:"invites"},android:{priority:"high",ttl:"25s",collapse_key:"inbox"}}})
+      method:"POST",redirect:"manual",headers:{Authorization:"Bearer "+auth,"Content-Type":"application/json"},
+      body:JSON.stringify({message:{token:registration,data:{sync:kind},android:{priority:"high",ttl:"25s",collapse_key:kind}}})
     });
     if(res.status===404 && (await res.json()).error?.details?.some(v=>v.errorCode==="UNREGISTERED"))
       await db(env,"DELETE FROM push_devices WHERE registration=?",registration).run();
@@ -333,7 +333,7 @@ async function notify(env,account,now){
 
 // A one-way contact may start a conversation. Replying does not add a contact.
 // Check both block lists before forwarding and again before delivery.
-async function exchange(env,me,name,device,x,now){
+async function exchange(env,me,name,device,x,now,ctx){
   const validKey=k=>typeof k==="string"&&/^[\w-]{43}$/.test(k);
   if(!validKey(x.key)||!Array.isArray(x.acks)||x.acks.length>12||
      !x.acks.every(a=>isId(a?.from)&&isId(a?.id)))return null;
@@ -354,5 +354,6 @@ async function exchange(env,me,name,device,x,now){
   if(!Array.isArray(x.ids)||x.ids.length>4||!x.ids.every(isId)||!Array.isArray(x.packets)||x.packets.length>4||
     !x.packets.every(p=>isId(p?.id)&&x.ids.includes(p.id)&&validKey(p.dest)&&typeof p.body==="string"&&/^[\w-]{64,3400}$/.test(p.body)))return {inbox};
   const result=await env.CHAT.getByName(target).deliver(me,name,x.key,x.ids,x.packets,now);
-  return {inbox,to:target,...result};
+  if(result.wake&&env.FCM_SERVICE&&ctx)ctx.waitUntil(notify(env,target,now,"chat").catch(()=>{}));
+  return {inbox,to:target,key:result.key,delivered:result.delivered,devices:result.devices};
 }

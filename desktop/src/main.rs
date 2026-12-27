@@ -8,6 +8,8 @@ mod paint;
 mod room;
 mod settings;
 mod spectrum;
+#[cfg(windows)]
+mod tray;
 mod ui;
 mod wire;
 use eframe::egui::*;
@@ -27,6 +29,10 @@ struct Preferences {
     filters: bool,
     gain: bool,
     analytics: bool,
+    notify_chat: bool,
+    notify_invites: bool,
+    to_tray: bool,
+    quiet: std::collections::BTreeSet<String>,
     radio: bool,
     hotkey: String,
     internet: bool,
@@ -41,6 +47,10 @@ impl Default for Preferences {
             filters: true,
             gain: true,
             analytics: false,
+            notify_chat: true,
+            notify_invites: true,
+            to_tray: true,
+            quiet: Default::default(),
             radio: false,
             hotkey: "Ё".into(),
             internet: true,
@@ -105,6 +115,8 @@ impl Preferences {
 struct App {
     account: account::Panel,
     invitation: invitation::Ripple,
+    #[cfg(windows)]
+    tray: tray::Tray,
     prefs: Preferences,
     room: Option<Room>,
     settings: bool,
@@ -140,16 +152,22 @@ impl App {
         } else {
             None
         };
-        let app = Self {
+        let mut app = Self {
             prefs,
             room,
             demo,
             capture,
             ..Default::default()
         };
+        #[cfg(windows)]
+        if !app.demo {
+            app.tray.init(cc);
+        }
         #[cfg(test)]
         let app = if app.capture.is_some() {
             let mut app = app;
+            #[cfg(windows)]
+            app.tray.init(cc);
             app.account.fixture();
             app.account.selection = Some("a".repeat(32));
             cc.egui_ctx
@@ -266,6 +284,8 @@ impl App {
             self.frames = 0;
             match self.shot {
                 1 => {
+                    #[cfg(all(test, windows))]
+                    self.tray.test_hide_restore();
                     self.account.selection = None;
                     self.room = Some(Room::example());
                 }
@@ -305,7 +325,31 @@ impl App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context) {
-        self.account.poll(ctx);
+        self.account.poll(ctx, &self.prefs);
+        #[cfg(windows)]
+        {
+            if let Some(peer) = self.tray.clicked()
+                && self.account.signed()
+                && self.account.chats.unread(&peer)
+            {
+                self.account.selection = Some(peer);
+                self.drawer = false;
+                self.settings = false;
+                self.account.open = false;
+            }
+            for (peer, name) in self.account.chats.alerts.drain(..) {
+                if self.prefs.notify_chat
+                    && !self.prefs.quiet.contains(&peer)
+                    && !(self.account.selection.as_ref() == Some(&peer)
+                        && !self.settings
+                        && !self.account.open
+                        && !self.drawer
+                        && ctx.input(|i| i.focused))
+                {
+                    self.tray.notice(&peer, &name);
+                }
+            }
+        }
         let prev = self.prefs.clone();
         let was_capturing = self.editing_key;
         self.key(ctx);

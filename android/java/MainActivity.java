@@ -83,9 +83,22 @@ public final class MainActivity extends Activity {
         public int getOpacity(){return PixelFormat.TRANSLUCENT;}
     }
     private void space(){content.addView(new View(this),new LinearLayout.LayoutParams(-1,0,1));}
+    private String openPeer;
+    private void notificationIntent(Intent intent){
+        String a=intent.getAction();
+        openPeer=a!=null&&a.matches("chat[.][a-f0-9]{32}")?a.substring(5):null;
+        if(openPeer!=null||"invites".equals(a)){
+            if(dialog!=null&&dialog.isShowing())dialog.dismiss();
+            intent.setAction(null);
+        }
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);notificationIntent(intent);
+    }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("voice",MODE_PRIVATE);
+        notificationIntent(getIntent());
         if(state!=null){pending=state.getString("pending");inviteTarget=state.getString("target");}
         Social.subscribe(this);
         setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
@@ -239,6 +252,23 @@ public final class MainActivity extends Activity {
         listen.setChecked(prefs.getBoolean("listen",true));
         listen.setOnCheckedChangeListener((button,on)->prefs.edit().putBoolean("listen",on).apply());
         body.addView(listen);
+        TextView alerts=new TextView(this);alerts.setText("Уведомления");alerts.setTextColor(FG);
+        alerts.setTextSize(16);alerts.setPadding(0,dp(20),0,dp(4));body.addView(alerts);
+        for(String key:new String[]{"notifyChat","notifyInvites"}){
+            boolean chat=key.equals("notifyChat");
+            CheckBox box=new CheckBox(this);box.setText(chat?"Сообщения":"Приглашения");
+            box.setChecked(prefs.getBoolean(key,true));body.addView(box);
+            box.setOnCheckedChangeListener((b,on)->{
+                prefs.edit().putBoolean(key,on).apply();
+                if(!on)Social.clearAlerts(this,chat,!chat);
+            });
+        }
+        if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+            Button permission=new Button(this);permission.setText("Разрешить в настройках Android");
+            permission.setOnClickListener(v->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
+            body.addView(permission);
+        }
         TextView diagnostics=new TextView(this);
         diagnostics.setText("Диагностика связи");diagnostics.setTextColor(FG);
         diagnostics.setTextSize(16);diagnostics.setPadding(0,dp(22),0,dp(4));body.addView(diagnostics);
@@ -439,6 +469,21 @@ public final class MainActivity extends Activity {
             Social.tick(this,false);
             Chats store=Social.chats;
             if(lastView!=Social.current()||store!=null&&renderedLines!=store.lines())renderSocial();
+            if(openPeer!=null&&store!=null&&lastView!=null){
+                String id=openPeer;openPeer=null;
+                JSONArray list=store.lines();
+                for(int j=list.length()-1;j>=0;j--){
+                    JSONObject l=list.optJSONObject(j);
+                    if(!id.equals(l.optString("peer"))||l.optBoolean("deleted"))continue;
+                    boolean contact=false,blocked=false;
+                    JSONArray contacts=lastView.optJSONArray("contacts");
+                    for(int i=0;contacts!=null&&i<contacts.length();i++){
+                        JSONObject p=contacts.optJSONObject(i);
+                        if(id.equals(p.optString("id"))){contact=p.optInt("contact")==1;blocked=p.optInt("blocked")==1;break;}
+                    }
+                    if(!blocked)chat(id,l.optString("name"),contact);break;
+                }
+            }
             if(dialog!=null&&dialog.isShowing())dialog.refresh();
         }
         CallService c=CallService.active;
@@ -567,7 +612,7 @@ public final class MainActivity extends Activity {
         if(renderedLines!=null)for(int i=renderedLines.length()-1;i>=0;i--){
             JSONObject msg=renderedLines.optJSONObject(i);
             String id=msg.optString("peer"),label=msg.optString("name");
-            if(msg.optBoolean("mine")||!seen.add(id))continue;
+            if(msg.optBoolean("mine")||msg.optBoolean("deleted")||!seen.add(id))continue;
             if(!others){item(line(),"Сообщения",1,null).setTextColor(DIM);others=true;}
             LinearLayout row=line();
             item(row,label+(store.unread(id)?"   ·   новое":""),1,v->chat(id,label,false));
@@ -704,9 +749,12 @@ public final class MainActivity extends Activity {
             if(!room||CallService.host||Social.room()!=null)choices.add(room?"Пригласить в комнату":"Создать комнату");
             choices.add("Удалить контакт");
         }else if(slot>0)choices.add("Добавить контакт");
+        choices.add(Social.quiet(this,id)?"Включить уведомления":"Отключить уведомления");
         choices.add(blocked?"Разблокировать":"Заблокировать контакт");
         new AlertDialog.Builder(this).setTitle(label).setItems(choices.toArray(new String[0]),(d,i)->{
             switch(choices.get(i)){
+                case "Включить уведомления":Social.silence(this,id,false);break;
+                case "Отключить уведомления":Social.silence(this,id,true);break;
                 case "Добавить контакт":command("add",id,slot);break;
                 case "Удалить контакт":
                     new AlertDialog.Builder(this).setMessage("Удалить «"+label+"» из контактов?")

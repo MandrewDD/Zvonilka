@@ -4,22 +4,30 @@ import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import assert from "node:assert/strict";
-import {randomBytes} from "node:crypto";
+import {randomBytes,generateKeyPairSync} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {Miniflare,Response,convertV4MiniflareOptions} from "miniflare";
 import worker from "./accounts.mjs";
 
 const read=name=>readFileSync(new URL(name,import.meta.url),"utf8");
 const config=JSON.parse(read("accounts.jsonc"));
-const inbox=new Map();
+const inbox=new Map(),pushes=[];
+const fakeKey=generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"});
 let mailbox;
 const mf=new Miniflare(convertV4MiniflareOptions({
   modules:["accounts-entry.mjs","accounts.mjs","saved.mjs"].map(path=>({path,type:"ESModule",contents:read(path)})),
   durableObjects:{CHAT:{className:"ChatBox",useSQLite:true}},
   compatibilityDate:config.compatibility_date,
   d1Databases:["DB"],ratelimits:Object.fromEntries(config.ratelimits.map(({name,...limit})=>[name,limit])),
-  bindings:{AUTH_SECRET:randomBytes(32).toString("hex"),MAIL_FROM:"test@example.invalid",RESEND_API_KEY:"fake-key"},
+  bindings:{FCM_SERVICE:JSON.stringify({project_id:"local-only",client_email:"local@example.invalid",private_key:fakeKey}),AUTH_SECRET:randomBytes(32).toString("hex"),MAIL_FROM:"test@example.invalid",RESEND_API_KEY:"fake-key"},
   outboundService:async request=>{
+    if(request.url==="https://oauth2.googleapis.com/token"){
+      return new Response(JSON.stringify({access_token:"locally-intercepted"}));
+    }
+    if(request.url==="https://fcm.googleapis.com/v1/projects/local-only/messages:send"){
+      pushes.push((await request.json()).message);
+      return new Response("{}");
+    }
     assert.equal(request.url,"https://api.resend.com/emails");
     assert.equal(request.headers.get("Authorization"),"Bearer fake-key");
     const {text,to}=await request.json();
@@ -119,6 +127,27 @@ try{
   const inv={action:"invite",target:b.account_id,link:"zvonilka://join/zv5_"+"k".repeat(64),room:(await import("node:crypto")).createHash("sha256").update("zvonilka://join/zv5_"+"k".repeat(64)).digest("base64url")};
   await sync(a,{...inv,room:"R".repeat(43)},400);
   await sync(b,{...inv,target:a.account_id},409);
+  await sync(b,{push:"p".repeat(64)});
+  const wakePacket={chat:{key:"a".repeat(43),acks:[],to:b.account_id,ids:["f".repeat(32)],packets:[]}};
+  const wakeStart=pushes.length;
+  await sync(a,wakePacket);await sync(a,wakePacket);
+  await new Promise(r=>setTimeout(r,120));
+  assert.equal(pushes.length,wakeStart+1);
+  assert.deepEqual(pushes.at(-1).data,{sync:"chat"});
+  assert.equal(pushes.at(-1).notification,undefined);
+  await sync(b,{chat:{key:"b".repeat(43),acks:[]}});
+  const queued={chat:{...wakePacket.chat,packets:[{id:"f".repeat(32),dest:"b".repeat(43),body:"a".repeat(70)}]}};
+  await sync(a,queued);await sync(a,queued);
+  await new Promise(r=>setTimeout(r,120));
+  assert.equal(pushes.length,wakeStart+2);
+  assert.deepEqual(pushes.at(-1).data,{sync:"chat"});
+  const sleeping=await sync(b,{chat:{key:"b".repeat(43),acks:[]}});
+  assert.equal(sleeping.chat.inbox[0].id,"f".repeat(32));
+  await sync(b,{chat:{key:"b".repeat(43),acks:[{id:"f".repeat(32),from:a.account_id}]}});
+  const receipt=(await sync(a,queued)).chat;
+  assert.deepEqual(receipt.delivered,["f".repeat(32)]);
+  assert.equal(receipt.devices["f".repeat(32)],"b".repeat(43));
+  console.log("OK: sleeping recipient, data-only wake, no duplicate FCM, ACK");
   const sub=token=>mf.dispatchFetch("https://local.test/v1/events",{headers:{Upgrade:"websocket",Authorization:"Bearer "+token,"X-Zv-Key":"b".repeat(43)}});
   assert.equal((await sub("0".repeat(64))).status,401);
   const channel=(await sub(b.token)).webSocket;
@@ -132,6 +161,11 @@ try{
   assert.equal(sent.chat.key,"b".repeat(43));
   assert.equal(await packet,"sync");
   assert.equal((await sync(b,{chat:{key:"b".repeat(43),acks:[]}})).chat.inbox[0].id,mid);
+  const replaced=event(),editId="e".repeat(32);
+  await sync(a,{chat:{key:"a".repeat(43),acks:[],to:b.account_id,ids:[editId],
+      packets:[{id:editId,replaces:mid,dest:"b".repeat(43),body:"c".repeat(70)}]}});
+  assert.equal(await replaced,"sync");
+  assert.deepEqual((await sync(b,{chat:{key:"b".repeat(43),acks:[]}})).chat.inbox.map(p=>p.id),[editId]);
   const arrival=event();
   await sync(a,inv);
   assert.equal(await arrival,"sync");

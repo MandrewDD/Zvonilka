@@ -28,7 +28,10 @@ final class Chats {
     boolean matches(String token){return session.equals(token);}
     JSONArray lines(){return lines;}
     boolean active(){return recent;}
+    boolean pending(){return pending;}
     void focus(String id){focus=id;}
+    boolean focused(String id){return Social.visible&&focus.equals(id);}
+    final java.util.Map<String,String> drafts=new java.util.HashMap<>();
     JSONObject outgoing(){return wire;}
     void merge(JSONObject incoming)throws Exception{
         if(incoming==null)return;

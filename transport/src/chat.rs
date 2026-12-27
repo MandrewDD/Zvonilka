@@ -10,7 +10,8 @@ const PROTOCOL: &str = "Noise_K_25519_ChaChaPoly_BLAKE2s";
 const MAX_LINES: usize = 1500;
 const DAY: u64 = 86400;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Line {
     pub id: String,
     pub peer: String,
@@ -21,6 +22,90 @@ pub struct Line {
     pub failed: bool,
     pub unread: bool,
     pub time: u64,
+    pub deleted: bool,
+    pub revision: u32,
+    pub reply: String,
+    packet: String,
+    previous: String,
+    queued: u64,
+    destination: String,
+}
+impl Line {
+    fn packet_id(&self) -> &str {
+        if self.packet.is_empty() {
+            &self.id
+        } else {
+            &self.packet
+        }
+    }
+    fn queued_at(&self) -> u64 {
+        self.queued.max(self.time)
+    }
+    pub fn reference(&self) -> String {
+        format!("{}{}", if self.mine { "+" } else { "-" }, self.id)
+    }
+    fn payload(&self) -> Vec<u8> {
+        let mut b = self.time.to_be_bytes().to_vec();
+        // Prefix 0 cannot occur in v1 text. Bind the revision, stable ID and
+        // reply reference inside Noise. Never duplicate quoted text.
+        if self.revision > 0 || !self.reply.is_empty() {
+            b.extend_from_slice(&[0, 2, self.deleted as u8]);
+            b.extend_from_slice(&self.revision.to_be_bytes());
+            b.extend_from_slice(self.id.as_bytes());
+            b.push(self.reply.len() as u8);
+            b.extend_from_slice(self.reply.as_bytes());
+        }
+        b.extend_from_slice(self.text.as_bytes());
+        b
+    }
+    fn incoming(plain: &[u8], packet: &str, from: &str, name: &str) -> Option<Self> {
+        let time = u64::from_be_bytes(plain.get(..8)?.try_into().ok()?);
+        let mut l = Self {
+            time,
+            id: packet.into(),
+            peer: from.into(),
+            name: name.into(),
+            unread: true,
+            ..Default::default()
+        };
+        let mut body = plain.get(8..)?;
+        if body.first() == Some(&0) {
+            if body.get(1) != Some(&2) {
+                return None;
+            }
+            l.deleted = *body.get(2)? == 1;
+            l.revision = u32::from_be_bytes(body.get(3..7)?.try_into().ok()?);
+            l.id = std::str::from_utf8(body.get(7..39)?).ok()?.into();
+            if !valid(&l.id) || l.revision == 0 && (l.id != packet || l.deleted) {
+                return None;
+            }
+            let size = *body.get(39)? as usize;
+            if size != 0 {
+                if size != 33 {
+                    return None;
+                }
+                let flag = match body.get(40)? {
+                    b'+' => "-",
+                    b'-' => "+",
+                    _ => return None,
+                };
+                let id = std::str::from_utf8(body.get(41..73)?).ok()?;
+                if !valid(id) {
+                    return None;
+                }
+                l.reply = format!("{flag}{id}");
+            }
+            body = body.get(40 + size..)?;
+        }
+        l.text = std::str::from_utf8(body).ok()?.into();
+        if l.deleted {
+            l.text.clear();
+            l.unread = false
+        } else if !content(&l.text) {
+            return None;
+        }
+        Some(l)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,7 +187,80 @@ impl Chat {
             failed: false,
             unread: false,
             time: now(),
+            ..Default::default()
         })
+    }
+    pub fn act(&mut self, peer: &str, id: &str, mine: bool, op: &str, text: &str) -> bool {
+        let Some(i) = self
+            .lines
+            .iter()
+            .position(|l| l.peer == peer && l.mine == mine && l.id == id)
+        else {
+            return false;
+        };
+        let original = &self.lines[i];
+        if op == "local" && !original.pending {
+            if mine {
+                self.lines.remove(i);
+            } else {
+                let l = &mut self.lines[i];
+                l.text.clear();
+                l.reply.clear();
+                l.unread = false;
+                l.deleted = true;
+            }
+            return true;
+        }
+        if !mine || original.deleted && op != "retry" {
+            return false;
+        }
+        if !original.pending && self.lines.iter().filter(|l| l.pending).count() >= 100 {
+            return false;
+        }
+        let text = text.trim();
+        match op {
+            "retry" if original.failed => {}
+            "edit" if content(text) => {}
+            "cancel" if original.pending => {}
+            "delete" if !original.pending => {}
+            _ => return false,
+        }
+        let mut nonce = [0u8; 16];
+        if op != "retry" && getrandom::fill(&mut nonce).is_err() {
+            return false;
+        }
+        let l = &mut self.lines[i];
+        if op != "retry" {
+            l.previous = l.packet_id().to_owned();
+            l.packet = hex(&nonce);
+            l.revision = l.revision.saturating_add(1);
+            if op == "edit" {
+                l.text = text.to_owned()
+            } else {
+                l.deleted = true;
+                l.text.clear();
+                l.reply.clear();
+            }
+        }
+        l.pending = true;
+        l.failed = false;
+        l.queued = now();
+        true
+    }
+    pub fn respond(&mut self, peer: &str, name: &str, text: &str, reply: &str) -> bool {
+        if !reply.is_empty()
+            && !self
+                .lines
+                .iter()
+                .any(|l| l.peer == peer && !l.deleted && l.reference() == reply)
+        {
+            return false;
+        }
+        if !self.send(peer, name, text) {
+            return false;
+        }
+        self.lines.last_mut().unwrap().reply = reply.into();
+        true
     }
     pub fn read(&mut self, peer: &str) -> bool {
         let mut changed = false;
@@ -162,7 +320,7 @@ impl Chat {
         for l in self
             .lines
             .iter()
-            .filter(|l| l.pending && now().saturating_sub(l.time) < DAY)
+            .filter(|l| l.pending && now().saturating_sub(l.queued_at()) < DAY)
         {
             if !peers.contains(&&l.peer) {
                 peers.push(&l.peer);
@@ -177,15 +335,19 @@ impl Chat {
         for line in self
             .lines
             .iter()
-            .filter(|l| l.pending && &l.peer == peer && now().saturating_sub(l.time) < DAY)
+            .filter(|l| l.pending && &l.peer == peer && now().saturating_sub(l.queued_at()) < DAY)
             .take(4)
         {
-            ids.push(&line.id);
-            if let Some(key) = self.keys.get(peer) {
-                let mut payload = line.time.to_be_bytes().to_vec();
-                payload.extend_from_slice(line.text.as_bytes());
-                if let Some(body) = self.crypt(peer, &line.id, key, &payload, true) {
-                    packets.push(json!({"id":line.id,"dest":key,"body":B64.encode(body)}));
+            ids.push(line.packet_id());
+            // Send later mutations to the copy that acknowledged the original.
+            if let Some(key) = if line.destination.is_empty() {
+                self.keys.get(peer)
+            } else {
+                Some(&line.destination)
+            } {
+                let payload = line.payload();
+                if let Some(body) = self.crypt(peer, line.packet_id(), key, &payload, true) {
+                    packets.push(json!({"id":line.packet_id(),"replaces":line.previous,"dest":key,"body":B64.encode(body)}));
                 }
             }
         }
@@ -215,13 +377,22 @@ impl Chat {
             let done = here
                 && x["delivered"]
                     .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == &l.id));
-            if done || (here && x["denied"] == true) || now().saturating_sub(l.time) >= DAY {
+                    .is_some_and(|ids| ids.iter().any(|id| id == l.packet_id()));
+            if done || (here && x["denied"] == true) || now().saturating_sub(l.queued_at()) >= DAY {
                 l.pending = false;
                 l.failed = !done;
+                if done
+                    && let Some(key) = x["devices"][l.packet_id()]
+                        .as_str()
+                        .filter(|s| s.len() == 43)
+                {
+                    l.destination = key.into();
+                }
                 dirty = true;
             }
         }
+        self.lines
+            .retain(|l| !(l.mine && l.deleted && !l.pending && !l.failed));
         self.keys
             .retain(|p, _| self.lines.iter().any(|l| l.pending && &l.peer == p));
         for p in x["inbox"].as_array().unwrap().iter().take(12) {
@@ -243,32 +414,21 @@ impl Chat {
             let Some(plain) = self.crypt(from, id, key, &bytes, false) else {
                 continue;
             };
-            if plain.len() < 9 {
-                continue;
-            }
-            let time = u64::from_be_bytes(plain[..8].try_into().unwrap());
-            let Ok(text) = std::str::from_utf8(&plain[8..]) else {
+            let Some(mut line) = Line::incoming(&plain, id, from, name) else {
                 continue;
             };
-            if !content(text) {
-                continue;
-            }
-            if !self
+            if let Some(old) = self
                 .lines
-                .iter()
-                .any(|l| !l.mine && l.peer == from && l.id == id)
+                .iter_mut()
+                .find(|l| !l.mine && l.peer == from && l.id == line.id)
             {
-                if !self.append(Line {
-                    id: id.into(),
-                    peer: from.into(),
-                    name: name.into(),
-                    text: text.into(),
-                    time,
-                    mine: false,
-                    pending: false,
-                    failed: false,
-                    unread: true,
-                }) {
+                if !old.deleted && line.revision > old.revision {
+                    line.unread = old.unread && !line.deleted;
+                    *old = line;
+                    dirty = true;
+                }
+            } else {
+                if !self.append(line) {
                     continue;
                 }
                 dirty = true;
@@ -282,7 +442,7 @@ impl Chat {
             || self
                 .lines
                 .iter()
-                .any(|l| l.pending && now().saturating_sub(l.time) < 60)
+                .any(|l| l.pending && now().saturating_sub(l.queued_at()) < 60)
     }
     pub fn pending(&self) -> bool {
         !self.acks.is_empty() || self.lines.iter().any(|l| l.pending)
@@ -292,6 +452,71 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn outgoing(a: &mut Chat, b: &Chat) -> Value {
+        a.merge(&json!({"inbox":[],"key":b.public,"to":b.me}));
+        let mut p = a.wire()["packets"][0].clone();
+        p["from"] = json!(a.me);
+        p["key"] = json!(a.public);
+        p["name"] = json!("peer");
+        p
+    }
+    #[test]
+    fn cancel_edit_replay_and_reply() {
+        let mut a = Chat::new(&"a".repeat(32)).unwrap();
+        let mut b = Chat::new(&"b".repeat(32)).unwrap();
+        assert!(a.send(&b.me, "B", "original"));
+        let id = a.lines[0].id.clone();
+        let original = outgoing(&mut a, &b);
+        assert!(b.merge(&json!({"inbox":[original]})));
+        assert!(b.respond(&a.me, "A", "reply", &format!("-{id}")));
+        let response = outgoing(&mut b, &a);
+        assert!(a.merge(&json!({"inbox":[response]})));
+        assert_eq!(a.lines[1].reply, format!("+{id}"));
+        assert!(!b.act(&a.me, &id, false, "edit", "fake"));
+        assert!(a.act(&b.me, &id, true, "edit", "updated"));
+        let edit = outgoing(&mut a, &b);
+        assert_eq!(edit["replaces"], id);
+        assert!(b.merge(&json!({"inbox":[edit,original]})));
+        assert_eq!(b.lines[0].text, "updated");
+        assert!(a.act(&b.me, &id, true, "cancel", ""));
+        let cancel = outgoing(&mut a, &b);
+        assert!(b.merge(&json!({"inbox":[cancel,original,edit]})));
+        assert!(b.lines[0].text.is_empty() && b.lines[0].deleted && !b.lines[0].unread);
+        a.merge(&json!({"inbox":[],"to":b.me,"delivered":[id]}));
+        assert!(a.lines[0].pending);
+        a.merge(&json!({"inbox":[],"to":b.me,"delivered":[cancel["id"]]}));
+        assert_eq!(a.lines.len(), 1);
+    }
+    #[test]
+    fn local_delete_prevents_redelivery_and_handles_failed_retry() {
+        let mut a = Chat::new(&"a".repeat(32)).unwrap();
+        let mut b = Chat::new(&"b".repeat(32)).unwrap();
+        a.send(&b.me, "B", "hello");
+        let id = a.lines[0].id.clone();
+        a.merge(&json!({"inbox":[],"to":b.me,"denied":true}));
+        assert!(a.act(&b.me, &id, true, "retry", ""));
+        let p = outgoing(&mut a, &b);
+        b.merge(&json!({"inbox":[p]}));
+        assert!(b.act(&a.me, &id, false, "local", ""));
+        b.merge(&json!({"inbox":[p]}));
+        assert!(b.lines[0].deleted && b.lines[0].text.is_empty());
+        a.merge(&json!({"inbox":[],"to":b.me,"delivered":[id]}));
+        assert!(a.act(&b.me, &id, true, "delete", ""));
+        let tomb = outgoing(&mut a, &b);
+        assert!(!tomb.to_string().contains("hello"));
+        assert_eq!(tomb["replaces"], id);
+    }
+    #[test]
+    fn edit_follows_acknowledging_device() {
+        let mut a = Chat::new(&"a".repeat(32)).unwrap();
+        let b = Chat::new(&"b".repeat(32)).unwrap();
+        let other = Chat::new(&b.me).unwrap();
+        a.send(&b.me, "B", "hello");
+        let id = a.lines[0].id.clone();
+        a.merge(&json!({"inbox":[],"to":b.me,"key":other.public,"delivered":[id],"devices":{(id.clone()):b.public}}));
+        assert!(a.act(&b.me, &id, true, "edit", "hello again"));
+        assert_eq!(a.wire()["packets"][0]["dest"], b.public);
+    }
     #[test]
     fn protected_message_retries_do_not_duplicate_history() {
         let mut a = Chat::new(&"a".repeat(32)).unwrap();

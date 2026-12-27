@@ -42,6 +42,10 @@ fn load(id: &str) -> io::Result<Chat> {
 #[derive(Default)]
 pub struct Chats {
     pub state: Option<Chat>,
+    pub alerts: Vec<(String, String)>,
+    search: Option<(String, String)>,
+    context: HashMap<String, (&'static str, String, String)>,
+    confirm: Option<(&'static str, String, String, bool)>,
     drafts: HashMap<String, String>,
     pub error: Option<String>,
 }
@@ -51,6 +55,10 @@ impl Chats {
         if fresh {
             self.state = None;
             self.drafts.clear();
+            self.context.clear();
+            self.confirm = None;
+            self.search = None;
+            self.alerts.clear();
             self.state = Some(load(me)?);
         }
         if !response.is_object() {
@@ -71,6 +79,16 @@ impl Chats {
         let changed = next.merge(response);
         if changed {
             save(&next)?;
+            for l in next.lines.iter().filter(|l| l.unread && !l.deleted) {
+                if !state
+                    .lines
+                    .iter()
+                    .any(|old| old.id == l.id && old.peer == l.peer && !old.mine)
+                    && !self.alerts.iter().any(|(id, _)| id == &l.peer)
+                {
+                    self.alerts.push((l.peer.clone(), l.name.clone()));
+                }
+            }
         }
         *state = next;
         Ok(changed)
@@ -84,7 +102,8 @@ impl Chats {
         let mut peers = vec![];
         if let Some(state) = &self.state {
             for l in state.lines.iter().rev() {
-                if !l.mine && !book.iter().chain(peers.iter()).any(|p| p.id == l.peer) {
+                if !l.deleted && !l.mine && !book.iter().chain(peers.iter()).any(|p| p.id == l.peer)
+                {
                     peers.push(Person {
                         id: l.peer.clone(),
                         name: l.name.clone(),
@@ -134,7 +153,7 @@ impl App {
         let width = if can_call { 176. } else { 0. };
         limited(
             ui,
-            rect(x + LARGE, back.top(), w - 56. - width, CONTROL),
+            rect(x + LARGE, back.top(), w - 92. - width, CONTROL),
             &p.name,
             TITLE,
             true,
@@ -154,6 +173,15 @@ impl App {
             self.call_contact(id);
             return;
         }
+        let find = rect(r.right() - width - 40., back.top(), 36., CONTROL);
+        let ctr = find.center() - vec2(2., 2.);
+        ui.painter()
+            .circle_stroke(ctr, 6., Stroke::new(1.5_f32, DIM));
+        line(ui, &[ctr + vec2(4., 4.), ctr + vec2(10., 10.)], 1.5, DIM);
+        let toggle = hit(ui, "search-chat", find)
+            .on_hover_text("Найти в чате · Ctrl+F")
+            .clicked()
+            || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F));
         let status = self.status().to_owned();
         let a = &mut self.account;
         let chats = &mut a.chats;
@@ -161,12 +189,107 @@ impl App {
             center(ui, r, "История пока недоступна", 14., false, DIM);
             return;
         };
-        if ui.input(|i| i.focused) && state.read(&id) {
+        if chats.search.as_ref().is_some_and(|(peer, _)| peer != &id) {
+            chats.search = None;
+        }
+        if toggle {
+            chats.search = if chats.search.is_some() {
+                None
+            } else {
+                Some((id.clone(), String::new()))
+            };
+        }
+        let mut top = back.bottom() + L;
+        let mut filter = String::new();
+        if let Some((_, query)) = &mut chats.search {
+            let bar = rect(x, top, w, 32.);
+            fill(ui, bar, SIDE);
+            let edit = ui.put(
+                bar.shrink2(vec2(M, 4.)),
+                TextEdit::singleline(query)
+                    .hint_text("Поиск по сообщениям…")
+                    .frame(false)
+                    .desired_width(w - M * 2.),
+            );
+            if toggle {
+                edit.request_focus();
+            }
+            filter = query.trim().to_lowercase();
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                chats.search = None;
+            }
+            top += 40.;
+        }
+        if filter.is_empty() && !self.drawer && ui.input(|i| i.focused) && state.read(&id) {
             let _ = save(state);
         }
-        let input = rect(x, r.bottom() - 72., w, LARGE);
-        let history =
-            Rect::from_min_max(pos2(x, back.bottom() + L), pos2(r.right(), input.top() - M));
+        let context = chats.context.get(&id).cloned();
+        let rows = chats
+            .drafts
+            .get(&id)
+            .map(|s| {
+                if s.is_empty() {
+                    return 1;
+                }
+                ui.painter()
+                    .layout(s.clone(), font(BODY, false), INK, w - 72.)
+                    .rows
+                    .len()
+                    .clamp(1, 4)
+            })
+            .unwrap_or(1);
+        let input = rect(
+            x,
+            r.bottom() - 72. - (rows - 1) as f32 * 19.,
+            w,
+            LARGE + (rows - 1) as f32 * 19.,
+        );
+        let mut cancel = false;
+        if let Some((op, reference, _)) = &context {
+            let bar = rect(x, input.top() - 36., w, 32.);
+            fill(ui, bar, SIDE);
+            let quote = state
+                .lines
+                .iter()
+                .find(|l| l.peer == id && !l.deleted && l.reference() == *reference);
+            let title = if *op == "edit" {
+                "Изменение"
+            } else {
+                "Ответ"
+            };
+            limited(
+                ui,
+                bar.shrink2(vec2(M, 0.)).with_max_x(bar.right() - 36.),
+                &format!(
+                    "{title} · {}",
+                    quote
+                        .map(|l| l.text.as_str())
+                        .unwrap_or("Сообщение удалено")
+                        .replace('\n', " ")
+                ),
+                SMALL,
+                false,
+                DIM,
+            );
+            let close = bar.with_min_x(bar.right() - 32.);
+            cancel = hit(ui, "cancel-compose", close).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape));
+            icon(ui, "close", close.center(), 14., INK);
+        }
+        let history = Rect::from_min_max(
+            pos2(x, top),
+            pos2(
+                r.right(),
+                input.top() - M - if context.is_some() { 36. } else { 0. },
+            ),
+        );
+        let mut action = None;
+        let quotes: HashMap<_, _> = state
+            .lines
+            .iter()
+            .filter(|l| l.peer == id && !l.deleted)
+            .map(|l| (l.reference(), l))
+            .collect();
         ui.scope_builder(UiBuilder::new().max_rect(history), |ui| {
             ui.set_clip_rect(history);
             ScrollArea::vertical()
@@ -175,10 +298,16 @@ impl App {
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     let mut empty = true;
-                    for l in state.lines.iter().filter(|l| l.peer == id) {
+                    for l in state.lines.iter().filter(|l| {
+                        l.peer == id
+                            && (!l.deleted || l.mine && l.failed)
+                            && (filter.is_empty() || l.text.to_lowercase().contains(&filter))
+                    }) {
                         empty = false;
                         let by = if l.mine { "Вы" } else { &p.name };
-                        let note = if l.failed {
+                        let note = if l.deleted {
+                            " · удаление не доставлено"
+                        } else if l.failed {
                             " · не доставлено"
                         } else if l.pending {
                             " · в очереди"
@@ -187,27 +316,109 @@ impl App {
                         } else {
                             ""
                         };
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!("{by}{note}"))
-                                    .size(12.)
-                                    .color(if l.failed { RED } else { DIM }),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(S);
-                        ui.add(
-                            Label::new(RichText::new(&l.text).size(BODY))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        ui.add_space(L);
+                        let changed = if l.revision > 0 && !l.deleted {
+                            " · изм."
+                        } else {
+                            ""
+                        };
+                        let when = chrono::DateTime::from_timestamp(l.time as i64, 0)
+                            .map(|t| {
+                                t.with_timezone(&chrono::Local)
+                                    .format("%d.%m %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_default();
+                        let mut menu = |ui: &mut Ui| {
+                            let mut option = |key: &'static str, label: &str| {
+                                if ui.button(label).clicked() {
+                                    action = Some((key, l.clone()));
+                                    ui.close();
+                                }
+                            };
+                            if !l.deleted {
+                                option("reply", "Ответить");
+                                option("copy", "Копировать");
+                                if l.mine {
+                                    option("edit", "Изменить");
+                                }
+                            }
+                            if l.failed {
+                                option("retry", "Повторить");
+                            }
+                            if l.pending {
+                                option("cancel", "Отменить отправку");
+                            } else {
+                                option("local", "Удалить у себя");
+                                if l.mine && !l.deleted {
+                                    option("delete", "Удалить у обоих");
+                                }
+                            }
+                        };
+                        ui.push_id((l.mine, &l.id), |ui| {
+                            let indent = if ui.available_width() < 380. { 14 } else { 36 };
+                            Frame::NONE
+                                .inner_margin(M as i8)
+                                .outer_margin(Margin {
+                                    left: if l.mine { indent } else { 0 },
+                                    right: if l.mine { 0 } else { indent },
+                                    ..Default::default()
+                                })
+                                .fill(if l.mine { c(0x202125) } else { SIDE })
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let (head, _) = ui.allocate_exact_size(
+                                            vec2(ui.available_width() - 38., 23.),
+                                            Sense::hover(),
+                                        );
+                                        limited(
+                                            ui,
+                                            head,
+                                            &format!("{by} · {when}{changed}{note}"),
+                                            SMALL,
+                                            false,
+                                            if l.failed { RED } else { DIM },
+                                        );
+                                        ui.visuals_mut().widgets.inactive.weak_bg_fill =
+                                            Color32::TRANSPARENT;
+                                        ui.menu_button(
+                                            RichText::new("•••").size(11.).color(DIM),
+                                            |ui| menu(ui),
+                                        );
+                                    });
+                                    if !l.reply.is_empty() {
+                                        let summary = quotes
+                                            .get(&l.reply)
+                                            .map(|s| s.text.replace('\n', " "))
+                                            .unwrap_or_else(|| "Сообщение удалено".into());
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(format!("↳ {summary}"))
+                                                    .size(SMALL)
+                                                    .color(DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    ui.add(
+                                        Label::new(RichText::new(&l.text).size(BODY).color(INK))
+                                            .wrap()
+                                            .selectable(true),
+                                    )
+                                    .context_menu(|ui| menu(ui));
+                                });
+                        });
+                        ui.add_space(M);
                     }
                     if empty {
                         center(
                             ui,
                             history,
-                            "История хранится на этом устройстве",
+                            if filter.is_empty() {
+                                "История хранится на этом устройстве"
+                            } else {
+                                "Совпадений нет"
+                            },
                             SMALL,
                             false,
                             DIM,
@@ -215,25 +426,132 @@ impl App {
                     }
                 });
         });
+        let mut focus = false;
+        if let Some((op, line)) = action {
+            match op {
+                "copy" => ui.ctx().copy_text(line.text),
+                "reply" | "edit" => {
+                    if let Some(("edit", _, old)) = chats.context.remove(&id) {
+                        chats.drafts.insert(id.clone(), old);
+                    }
+                    let old = if op == "edit" {
+                        chats
+                            .drafts
+                            .insert(id.clone(), line.text.clone())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    chats
+                        .context
+                        .insert(id.clone(), (op, line.reference(), old));
+                    focus = true;
+                }
+                _ => chats.confirm = Some((op, line.peer, line.id, line.mine)),
+            }
+        }
+        if let Some((op, peer, msg, mine)) = chats.confirm.clone() {
+            if peer != id {
+                chats.confirm = None;
+            } else {
+                let mut yes = op == "retry";
+                let mut no = false;
+                if !yes {
+                    let modal = Modal::new(Id::new("message-confirm")).show(ui.ctx(), |ui| {
+                        ui.label(match op {
+                            "delete" => "Удалить сообщение у обоих?",
+                            "cancel" => "Отменить отправку и отозвать сообщение?",
+                            _ => "Удалить сообщение на этом устройстве?",
+                        });
+                        ui.horizontal(|ui| {
+                            no = ui.button("Назад").clicked();
+                            yes = ui
+                                .button(
+                                    RichText::new(if op == "cancel" {
+                                        "Отменить отправку"
+                                    } else {
+                                        "Удалить"
+                                    })
+                                    .color(RED),
+                                )
+                                .clicked();
+                        });
+                    });
+                    no |= modal.should_close();
+                }
+                if yes || no {
+                    chats.confirm = None;
+                }
+                if yes {
+                    let mut next = state.clone();
+                    let operation = if op == "cancel"
+                        && next
+                            .lines
+                            .iter()
+                            .any(|l| l.mine && l.id == msg && !l.pending)
+                    {
+                        "delete"
+                    } else {
+                        op
+                    };
+                    if next.act(&id, &msg, mine, operation, "") && save(&next).is_ok() {
+                        *state = next;
+                        a.next = None;
+                        chats.error = None;
+                        if chats
+                            .context
+                            .get(&id)
+                            .is_some_and(|(_, key, _)| key.ends_with(&msg))
+                        {
+                            cancel = true;
+                        }
+                    } else {
+                        chats.error = Some("Не удалось изменить сообщение".into());
+                    }
+                }
+            }
+        }
+        if cancel && let Some(("edit", _, old)) = chats.context.remove(&id) {
+            chats.drafts.insert(id.clone(), old);
+        }
         if p.blocked != 0 {
             center(ui, input, "Контакт заблокирован", 14., false, DIM);
             return;
         }
         let draft = chats.drafts.entry(id.clone()).or_default();
         fill(ui, input, PANEL);
-        let edit = ui.put(
-            input
-                .shrink2(Vec2::splat(M))
-                .with_max_x(input.right() - 56.),
-            TextEdit::singleline(draft)
-                .id_salt(("draft", &id))
-                .hint_text("Сообщение…")
-                .font(font(BODY, false))
-                .char_limit(1024)
-                .frame(false)
-                .vertical_align(Align::Center)
-                .desired_width(w - CALL),
-        );
+        let field = Id::new(("compose", &id));
+        let submit = ui.memory(|m| m.has_focus(field))
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let area = input
+            .shrink2(Vec2::splat(M))
+            .with_max_x(input.right() - 56.);
+        let edit = ui
+            .scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                ui.set_clip_rect(area);
+                ScrollArea::vertical()
+                    .id_salt(("draft-scroll", &id))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_sized(
+                            [ui.available_width(), area.height()],
+                            TextEdit::multiline(draft)
+                                .desired_rows(1)
+                                .id(field)
+                                .hint_text("Сообщение…")
+                                .font(font(BODY, false))
+                                .char_limit(1024)
+                                .frame(false)
+                                .vertical_align(Align::Center)
+                                .desired_width(w - CALL),
+                        )
+                    })
+                    .inner
+            })
+            .inner;
+        if focus {
+            edit.request_focus();
+        }
         let send = input.with_min_x(input.right() - LARGE);
         let clicked = button(ui, "send", send, Color32::TRANSPARENT)
             .on_hover_text("Отправить")
@@ -245,17 +563,24 @@ impl App {
             L,
             if draft.trim().is_empty() { DIM } else { INK },
         );
-        if (clicked || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
-            && !draft.trim().is_empty()
-        {
+        if (clicked || submit) && !draft.trim().is_empty() {
             edit.request_focus();
             let mut next = state.clone();
-            if !next.send(&id, &p.name, draft) {
+            let ok = match chats.context.get(&id) {
+                Some(("edit", key, _)) => next.act(&id, &key[1..], true, "edit", draft),
+                Some((_, key, _)) => next.respond(&id, &p.name, draft, key),
+                None => next.send(&id, &p.name, draft),
+            };
+            if !ok {
                 chats.error = Some("Слишком длинное сообщение или очередь заполнена".into());
             } else if save(&next).is_err() {
                 chats.error = Some("Не удалось сохранить сообщение".into());
             } else {
+                chats.search = None;
                 draft.clear();
+                if let Some(("edit", _, old)) = chats.context.remove(&id) {
+                    *draft = old;
+                }
                 *state = next;
                 a.next = Some(Instant::now());
                 chats.error = None;
