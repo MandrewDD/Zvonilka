@@ -88,7 +88,7 @@ impl Chats {
                     .iter()
                     .any(|old| old.id == l.id && old.peer == l.peer && !old.mine)
                 {
-                    self.alerts.enqueue(&l.peer, &l.name);
+                    self.alerts.enqueue(&l.peer, &l.id);
                 }
             }
         }

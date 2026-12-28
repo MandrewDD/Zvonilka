@@ -48,7 +48,7 @@ impl App {
                 .show(ui, |ui| {
                     let w = ui.available_width();
                     let (box_, _) = ui.allocate_exact_size(
-                        vec2(w, if self.prefs.internet { 984. } else { 856. }),
+                        vec2(w, if self.prefs.internet { 1040. } else { 912. }),
                         Sense::hover(),
                     );
                     let (x, y) = (box_.left(), box_.top());
@@ -58,13 +58,21 @@ impl App {
                         ui,
                         rect(x, ny + 16., w, LARGE),
                         "Сообщения",
-                        "Без текста на экране",
+                        "Всплывающее окно без звука",
                         &mut self.prefs.notify_chat,
                         true,
                     );
                     switch(
                         ui,
                         rect(x, ny + 72., w, LARGE),
+                        "Показывать текст сообщений",
+                        "До двух строк в уведомлении",
+                        &mut self.prefs.preview_chat,
+                        self.prefs.notify_chat,
+                    );
+                    switch(
+                        ui,
+                        rect(x, ny + 128., w, LARGE),
                         "Приглашения",
                         "Всплывающее окно без звука",
                         &mut self.prefs.notify_invites,
@@ -72,7 +80,7 @@ impl App {
                     );
                     switch(
                         ui,
-                        rect(x, ny + 128., w, LARGE),
+                        rect(x, ny + 184., w, LARGE),
                         "Сворачивать в трей",
                         "Крестик закрывает приложение",
                         &mut self.prefs.to_tray,
