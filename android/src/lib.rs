@@ -378,6 +378,11 @@ pub extern "system" fn Java_org_zvonilka_app_Native_chat(
         let mut data = json!({"dirty":dirty||state.is_empty(),"cache":serde_json::to_string(&chat).ok()?,
             "wire":chat.wire(),"pending":chat.pending(),"recent":chat.recent()});
         if dirty || cmd["op"] == "open" {
+            for line in &mut chat.lines {
+                if line.caption().is_empty() {
+                    line.text.clear();
+                }
+            }
             data["lines"] = json!(chat.lines);
         }
         Some(data.to_string())

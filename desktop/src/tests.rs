@@ -244,7 +244,7 @@ fn original_picture_can_be_sent_without_text() {
         .last()
         .unwrap();
     assert_eq!(last.photo, handle);
-    assert_eq!(last.text, "Изображение");
+    assert!(last.text.is_empty());
     assert_eq!(
         zvonilka_net::photo::read(&handle).unwrap(),
         data.into_inner()

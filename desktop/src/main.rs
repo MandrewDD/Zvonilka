@@ -335,6 +335,10 @@ impl App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context) {
+        #[cfg(windows)]
+        let paste = tray::take_paste();
+        #[cfg(not(windows))]
+        let paste = None;
         self.account.poll(ctx, &self.prefs);
         let prev = self.prefs.clone();
         let was_capturing = self.editing_key;
@@ -417,7 +421,7 @@ impl App {
                     } else if self.account.open {
                         self.account.ui(ui, body)
                     } else if self.account.signed() && self.account.selection.is_some() {
-                        self.conversation(ui, body)
+                        self.conversation(ui, body, paste)
                     } else if self.room.is_some() {
                         self.call_ui(ui, body)
                     } else if self.account.signed() {

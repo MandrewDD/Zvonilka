@@ -50,6 +50,14 @@ public final class AudioProbe extends Instrumentation {
                     String handle=Native.packPhoto(png.toByteArray());
                     if(handle==null||!java.util.Arrays.equals(Native.photoBytes(handle),png.toByteArray()))throw new IllegalStateException("photo bytes");
                     Class<?> pictures=Class.forName("org.zvonilka.app.Pictures");
+                    java.lang.reflect.Method clip=pictures.getDeclaredMethod("clipboardImage",android.content.ClipData.class);
+                    clip.setAccessible(true);
+                    android.net.Uri sampleUri=android.net.Uri.parse("content://test.local/sample.png");
+                    android.content.ClipData pictureClip=new android.content.ClipData("png",new String[]{"image/png"},new android.content.ClipData.Item(sampleUri));
+                    if(!sampleUri.equals(clip.invoke(null,pictureClip))||
+                        clip.invoke(null,android.content.ClipData.newPlainText("text","Hello"))!=null||
+                        clip.invoke(null,new android.content.ClipData("png",new String[]{"image/png"},new android.content.ClipData.Item(android.net.Uri.parse("https://example.org/1.png"))))!=null)
+                        throw new IllegalStateException("clipboard types");
                     java.lang.reflect.Method portrait=pictures.getDeclaredMethod("portrait",android.graphics.Bitmap.class);
                     portrait.setAccessible(true);
                     String encoded=(String)portrait.invoke(null,image);
@@ -82,6 +90,12 @@ public final class AudioProbe extends Instrumentation {
                     if(!lines.invoke(reopened).toString().contains("Изменено"))throw new IllegalStateException("edit failed");
                     change.invoke(reopened,modify.put("op","cancel"));
                     if(Native.photoBytes(handle)!=null)throw new IllegalStateException("photo cancellation");
+                    String plain=Native.packPhoto(png.toByteArray());
+                    change.invoke(reopened,cmd.put("photo",plain).put("text",""));
+                    JSONObject bare=((org.json.JSONArray)lines.invoke(reopened)).getJSONObject(1);
+                    if(!bare.getString("text").isEmpty()||!bare.getString("photo").equals(plain))throw new IllegalStateException("unexpected caption");
+                    change.invoke(reopened,modify.put("op","cancel").put("id",bare.getString("id")));
+                    out.putString("clipboard","image URI, text fallback, no remote fetch, uncaptioned photo OK");
                     out.putString("photos","PNG original, avatar JPEG, render, local reopen and cancel OK");
                     if(lines.invoke(reopened).toString().contains("Изменено"))throw new IllegalStateException("cancel failed");
                     messages.edit().clear().commit();

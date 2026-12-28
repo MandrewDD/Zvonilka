@@ -379,7 +379,7 @@ mod tests {
         let mut original = b"\x89PNG\r\n\x1a\n".to_vec();
         original.resize(crate::photo::MAX, 0x67);
         let photo = crate::photo::prepare(&original).unwrap();
-        assert!(alice.attach(&other, "Alex", "Подпись", "", &photo));
+        assert!(alice.attach(&other, "Alex", "", "", &photo));
         for _ in 0..2 {
             exchange(&mut alice, &token);
         }
@@ -388,7 +388,7 @@ mod tests {
         assert!(alice.pending());
         crate::photo::remove(&photo);
         exchange(&mut bob, &second);
-        assert_eq!(bob.lines.last().unwrap().text, "Подпись");
+        assert!(bob.lines.last().unwrap().text.is_empty());
         assert_eq!(
             crate::photo::read(&bob.lines.last().unwrap().photo).unwrap(),
             original

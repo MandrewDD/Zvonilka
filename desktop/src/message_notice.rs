@@ -110,7 +110,7 @@ impl App {
             return;
         };
         let Some(line) = n.message(lines) else { return };
-        let preview = self.prefs.preview_chat;
+        let preview = self.prefs.preview_chat && !line.caption().is_empty();
         let height = if preview { PREVIEW_HEIGHT } else { HEIGHT };
         let mut dismiss = false;
         let mut read = false;

@@ -19,6 +19,8 @@ pub struct Line {
     pub text: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub photo: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    literal_caption: bool,
     pub mine: bool,
     pub pending: bool,
     pub failed: bool,
@@ -46,6 +48,19 @@ impl Line {
     }
     fn queued_at(&self) -> u64 {
         self.queued.max(self.time)
+    }
+    // 0.9.6 stored a default label as the first caption. Hide it in the UI
+    // only, without rewriting existing history or later edits.
+    pub fn caption(&self) -> &str {
+        if !self.literal_caption
+            && !self.photo.is_empty()
+            && self.revision == 0
+            && self.text == "Изображение"
+        {
+            ""
+        } else {
+            &self.text
+        }
     }
     pub fn reference(&self) -> String {
         format!("{}{}", if self.mine { "+" } else { "-" }, self.id)
@@ -115,11 +130,12 @@ impl Line {
             body = body.get(40 + size..)?;
         }
         l.text = std::str::from_utf8(body).ok()?.into();
+        l.literal_caption = !l.photo.is_empty() && l.text == "Изображение";
         if l.deleted {
             l.photo.clear();
             l.text.clear();
             l.unread = false
-        } else if !content(&l.text) {
+        } else if !content(&l.text) && (l.photo.is_empty() || !l.text.is_empty()) {
             return None;
         }
         Some(l)
@@ -183,10 +199,27 @@ impl Chat {
         true
     }
     pub fn send(&mut self, peer: &str, name: &str, text: &str) -> bool {
+        self.attach(peer, name, text, "", "")
+    }
+    pub fn respond(&mut self, peer: &str, name: &str, text: &str, reply: &str) -> bool {
+        self.attach(peer, name, text, reply, "")
+    }
+    pub fn attach(&mut self, peer: &str, name: &str, text: &str, reply: &str, photo: &str) -> bool {
+        if !photo.is_empty() && !crate::photo::valid(photo) {
+            return false;
+        }
+        if !reply.is_empty()
+            && !self
+                .lines
+                .iter()
+                .any(|l| l.peer == peer && !l.deleted && l.reference() == reply)
+        {
+            return false;
+        }
         let text = text.trim();
         if !valid(peer)
             || self.me == peer
-            || !content(text)
+            || !(content(text) || text.is_empty() && !photo.is_empty())
             || self.lines.iter().filter(|l| l.pending).count() >= 100
         {
             return false;
@@ -200,6 +233,9 @@ impl Chat {
             peer: peer.into(),
             name: name.into(),
             text: text.into(),
+            photo: photo.into(),
+            literal_caption: !photo.is_empty() && text == "Изображение",
+            reply: reply.into(),
             mine: true,
             pending: true,
             failed: false,
@@ -239,7 +275,7 @@ impl Chat {
         let text = text.trim();
         match op {
             "retry" if original.failed => {}
-            "edit" if content(text) => {}
+            "edit" if content(text) || text.is_empty() && !original.photo.is_empty() => {}
             "cancel" if original.pending => {}
             "delete" if !original.pending => {}
             _ => return false,
@@ -266,42 +302,6 @@ impl Chat {
         l.pending = true;
         l.failed = false;
         l.queued = now();
-        true
-    }
-    pub fn attach(&mut self, peer: &str, name: &str, text: &str, reply: &str, photo: &str) -> bool {
-        if photo.is_empty() {
-            return self.respond(peer, name, text, reply);
-        }
-        if !crate::photo::valid(photo)
-            || !self.respond(
-                peer,
-                name,
-                if text.trim().is_empty() {
-                    "Изображение"
-                } else {
-                    text
-                },
-                reply,
-            )
-        {
-            return false;
-        }
-        self.lines.last_mut().unwrap().photo = photo.into();
-        true
-    }
-    pub fn respond(&mut self, peer: &str, name: &str, text: &str, reply: &str) -> bool {
-        if !reply.is_empty()
-            && !self
-                .lines
-                .iter()
-                .any(|l| l.peer == peer && !l.deleted && l.reference() == reply)
-        {
-            return false;
-        }
-        if !self.send(peer, name, text) {
-            return false;
-        }
-        self.lines.last_mut().unwrap().reply = reply.into();
         true
     }
     pub fn read(&mut self, peer: &str) -> bool {
@@ -512,6 +512,32 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn photo_without_caption_roundtrips_and_plain_empty_text_is_rejected() {
+        let mut a = Chat::new(&"a".repeat(32)).unwrap();
+        let peer = "b".repeat(32);
+        let handle = "A".repeat(86);
+        assert!(!a.send(&peer, "B", "  "));
+        assert!(!a.attach(&peer, "B", "", "", "bad"));
+        assert!(a.attach(&peer, "B", "  ", "", &handle));
+        let id = a.lines[0].id.clone();
+        let decode = |l: &Line| Line::incoming(&l.payload(), l.packet_id(), &peer, "B").unwrap();
+        assert_eq!(decode(&a.lines[0]).text, "");
+        assert_eq!(decode(&a.lines[0]).photo, handle);
+        assert!(a.act(&peer, &id, true, "edit", "Подпись"));
+        assert_eq!(decode(&a.lines[0]).caption(), "Подпись");
+        assert!(a.act(&peer, &id, true, "edit", ""));
+        assert_eq!(decode(&a.lines[0]).caption(), "");
+        let mut old = a.lines[0].clone();
+        old.revision = 0;
+        old.text = "Изображение".into();
+        assert!(old.caption().is_empty());
+        old.photo.clear();
+        assert_eq!(old.caption(), "Изображение");
+        assert!(a.attach(&peer, "B", "Изображение", "", &handle));
+        assert_eq!(a.lines[1].caption(), "Изображение");
+        assert_eq!(decode(&a.lines[1]).caption(), "Изображение");
+    }
     fn outgoing(a: &mut Chat, b: &Chat) -> Value {
         a.merge(&json!({"inbox":[],"key":b.public,"to":b.me}));
         let mut p = a.wire()["packets"][0].clone();

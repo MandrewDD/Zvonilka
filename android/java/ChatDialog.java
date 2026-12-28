@@ -10,6 +10,10 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
+import android.view.inputmethod.InputContentInfo;
+import android.net.Uri;
 import android.widget.*;
 import org.json.*;
 
@@ -28,6 +32,41 @@ final class ChatDialog extends Dialog {
     private LinearLayout attachment;
     private ImageView preview;
     private boolean sending;
+    boolean canAttach(){return isShowing()&&store==Social.chats&&!sending&&editing==null;}
+    private boolean pasteImage(){
+        if(!canAttach())return false;
+        ClipboardManager clipboard=owner.getSystemService(ClipboardManager.class);
+        try{
+            Uri uri=Pictures.clipboardImage(clipboard.getPrimaryClip());
+            if(uri==null)return false;
+            owner.pictures.paste(this,uri,()->{});
+        }catch(SecurityException ex){owner.pictures.note("Нет доступа к буферу обмена");}
+        return true;
+    }
+    private final class Composer extends EditText {
+        Composer(Context context){super(context);}
+        @Override public boolean onTextContextMenuItem(int id){
+            if(id==android.R.id.paste&&pasteImage())return true;
+            return super.onTextContextMenuItem(id);
+        }
+        @Override public InputConnection onCreateInputConnection(EditorInfo info){
+            InputConnection base=super.onCreateInputConnection(info);
+            if(base==null)return null;
+            info.contentMimeTypes=new String[]{"image/png","image/jpeg"};
+            return new InputConnectionWrapper(base,false){
+                @Override public boolean commitContent(InputContentInfo image,int flags,Bundle options){
+                    if(!canAttach()||image==null||!image.getDescription().hasMimeType("image/*")
+                        ||!"content".equals(image.getContentUri().getScheme()))return false;
+                    boolean grant=(flags&InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION)!=0;
+                    try{
+                        if(grant)image.requestPermission();
+                        owner.pictures.paste(ChatDialog.this,image.getContentUri(),()->{if(grant)image.releasePermission();});
+                        return true;
+                    }catch(SecurityException ex){return false;}
+                }
+            };
+        }
+    }
     void attach(String handle,android.graphics.Bitmap bitmap){
         if(!photo.isEmpty())Native.forgetPhoto(photo);
         photo=handle;
@@ -103,8 +142,12 @@ final class ChatDialog extends Dialog {
         bar.setBackgroundColor(0xff19191d);
         TextView pick=text("+",25,0xffededee);pick.setGravity(Gravity.CENTER);pick.setContentDescription("Прикрепить изображение");
         pick.setOnClickListener(v->{if(!sending&&editing==null)owner.pictures.pick(this);});
+        pick.setOnLongClickListener(v->{
+            if(!pasteImage())owner.pictures.note("В буфере нет доступной картинки");
+            return true;
+        });
         bar.addView(pick,new LinearLayout.LayoutParams(dp(42),dp(52)));
-        input=new EditText(getContext());input.setBackgroundColor(0);input.setHint("Сообщение…");
+        input=new Composer(getContext());input.setBackgroundColor(0);input.setHint("Сообщение…");
         input.setPadding(dp(12),0,dp(4),0);
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setSingleLine(false);input.setMaxLines(4);input.setTextSize(16);
@@ -140,6 +183,7 @@ final class ChatDialog extends Dialog {
         refresh();
     }
     private String ref(JSONObject l){return (l.optBoolean("mine")?"+":"-")+l.optString("id");}
+    private String summary(JSONObject l){return l.optString("text").isEmpty()?"Фото":l.optString("text");}
     private void clearContext(){
         if(editing!=null){input.setText(original);input.setSelection(input.length());}
         editing=reply=null;context.setVisibility(View.GONE);
@@ -157,7 +201,8 @@ final class ChatDialog extends Dialog {
     private void menu(JSONObject l){
         java.util.LinkedHashMap<String,String> items=new java.util.LinkedHashMap<>();
         if(!l.optBoolean("deleted")){
-            items.put("reply","Ответить");items.put("copy","Копировать");
+            items.put("reply","Ответить");
+            if(!l.optString("text").isEmpty())items.put("copy","Копировать");
             if(l.optBoolean("mine"))items.put("edit","Изменить");
         }
         if(l.optBoolean("failed"))items.put("retry","Повторить");
@@ -176,7 +221,7 @@ final class ChatDialog extends Dialog {
                 clearContext();
                 if(op.equals("edit")){editing=l;original=input.getText().toString();input.setText(s);input.setSelection(input.length());}
                 else reply=l;
-                context.setText("×   "+(editing!=null?"Изменение":"Ответ")+" · "+s);
+                context.setText("×   "+(editing!=null?"Изменение":"Ответ")+" · "+summary(l));
                 context.setVisibility(View.VISIBLE);input.requestFocus();
                 owner.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(input,0);return;
             }
@@ -188,7 +233,7 @@ final class ChatDialog extends Dialog {
     private void send(){
         if(!input.isEnabled())return;
         String s=input.getText().toString().trim();
-        if(s.isEmpty()&&photo.isEmpty())return;
+        if(s.isEmpty()&&photo.isEmpty()&&(editing==null||editing.optString("photo").isEmpty()))return;
         try{
             JSONObject cmd=new JSONObject().put("op","send").put("peer",peer).put("name",nick).put("text",s);
             if(!photo.isEmpty())cmd.put("photo",photo);
@@ -216,7 +261,7 @@ final class ChatDialog extends Dialog {
         java.util.HashMap<String,String> quotes=new java.util.HashMap<>();
         for(int i=0;i<lines.length();i++){
             JSONObject l=lines.optJSONObject(i);
-            if(peer.equals(l.optString("peer"))&&!l.optBoolean("deleted"))quotes.put(ref(l),l.optString("text"));
+            if(peer.equals(l.optString("peer"))&&!l.optBoolean("deleted"))quotes.put(ref(l),summary(l));
         }
         String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
         java.text.DateFormat date=new java.text.SimpleDateFormat("dd.MM HH:mm",java.util.Locale.getDefault());
@@ -246,6 +291,7 @@ final class ChatDialog extends Dialog {
                 image.setOnLongClickListener(v->{menu(l);return true;});
                 tile.addView(image,new LinearLayout.LayoutParams(-1,dp(168)));
             }
+            if(l.optString("text").isEmpty())continue;
             TextView body=text(l.optString("text"),16,0xffededee);
             body.setOnLongClickListener(v->{menu(l);return true;});
             body.setTextIsSelectable(false);body.setPadding(0,0,0,dp(5));tile.addView(body);

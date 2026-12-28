@@ -90,6 +90,17 @@ final class Pictures {
         catch(ActivityNotFoundException e){note("Не удалось открыть выбор файла");}
     }
     void note(String text){activity.runOnUiThread(()->{if(!activity.isDestroyed())Toast.makeText(activity,text,Toast.LENGTH_LONG).show();});}
+    static Uri clipboardImage(ClipData clip){
+        if(clip==null||!clip.getDescription().hasMimeType("image/*"))return null;
+        for(int i=0;i<clip.getItemCount();i++){
+            Uri u=clip.getItemAt(i).getUri();
+            if(u!=null&&"content".equals(u.getScheme()))return u;
+        }
+        return null;
+    }
+    void paste(ChatDialog chat,Uri uri,Runnable release){
+        load(CHAT,uri,chat,null,release);
+    }
     void result(int code,Uri uri){
         if(code==EXPORT){
             String handle=exporting;exporting=null;
@@ -105,7 +116,9 @@ final class Pictures {
         }
         if(code!=PROFILE&&code!=CHAT)return;
         ChatDialog chat=target;target=null;
-        String expected=account;
+        load(code,uri,chat,account,()->{});
+    }
+    private void load(int code,Uri uri,ChatDialog chat,String expected,Runnable release){
         worker.execute(()->{
             try{
                 byte[] blob=read(activity.getContentResolver().openInputStream(uri),(code==PROFILE?16:4)*1024*1024);
@@ -115,16 +128,17 @@ final class Pictures {
                 if(value==null)throw new IOException();
                 activity.runOnUiThread(()->{
                     JSONObject view=Social.current();
-                    if(activity.isDestroyed()||view==null||expected==null||expected.isEmpty()||!view.optString("me").equals(expected)){
+                    if(activity.isDestroyed()||code==PROFILE&&(view==null||expected==null||expected.isEmpty()||!view.optString("me").equals(expected))){
                         note("Профиль недоступен. Выберите изображение ещё раз");
                         if(code==CHAT)Native.forgetPhoto(value);
                         return;
                     }
                     if(code==PROFILE)activity.avatar(value);
-                    else if(chat!=null&&chat.isShowing())chat.attach(value,bitmap);
+                    else if(chat!=null&&chat.canAttach())chat.attach(value,bitmap);
                     else Native.forgetPhoto(value);
                 });
-            }catch(Exception e){note("Выберите JPEG или PNG до 24 Мп и "+(code==PROFILE?16:4)+" МБ");}
+            }catch(Exception e){note("Нужен доступный JPEG или PNG до 24 Мп и "+(code==PROFILE?16:4)+" МБ");}
+            finally{release.run();}
         });
     }
     // ScrollView keeps every row attached. Load only rows actually drawn.

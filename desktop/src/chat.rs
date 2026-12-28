@@ -130,7 +130,7 @@ fn cleanup(old: &Chat, new: &Chat) {
     }
 }
 impl App {
-    pub fn conversation(&mut self, ui: &mut Ui, r: Rect) {
+    pub fn conversation(&mut self, ui: &mut Ui, r: Rect, paste: Option<u32>) {
         let Some(id) = self.account.selection.clone() else {
             return;
         };
@@ -287,7 +287,11 @@ impl App {
                 &format!(
                     "{title} · {}",
                     quote
-                        .map(|l| l.text.as_str())
+                        .map(|l| if l.caption().is_empty() {
+                            "Фото"
+                        } else {
+                            l.caption()
+                        })
                         .unwrap_or("Сообщение удалено")
                         .replace('\n', " ")
                 ),
@@ -345,7 +349,7 @@ impl App {
                     for l in state.lines.iter().filter(|l| {
                         l.peer == id
                             && (!l.deleted || l.mine && l.failed)
-                            && (filter.is_empty() || l.text.to_lowercase().contains(&filter))
+                            && (filter.is_empty() || l.caption().to_lowercase().contains(&filter))
                     }) {
                         empty = false;
                         let by = if l.mine { "Вы" } else { &p.name };
@@ -381,7 +385,9 @@ impl App {
                             };
                             if !l.deleted {
                                 option("reply", "Ответить");
-                                option("copy", "Копировать");
+                                if !l.caption().is_empty() {
+                                    option("copy", "Копировать");
+                                }
                                 if l.mine {
                                     option("edit", "Изменить");
                                 }
@@ -433,7 +439,13 @@ impl App {
                                     if !l.reply.is_empty() {
                                         let summary = quotes
                                             .get(&l.reply)
-                                            .map(|s| s.text.replace('\n', " "))
+                                            .map(|s| {
+                                                if s.caption().is_empty() {
+                                                    "Фото".into()
+                                                } else {
+                                                    s.caption().replace('\n', " ")
+                                                }
+                                            })
                                             .unwrap_or_else(|| "Сообщение удалено".into());
                                         ui.add(
                                             Label::new(
@@ -452,14 +464,20 @@ impl App {
                                         if crate::pictures::thumbnail(ui, box_, &l.photo) {
                                             chats.showing = Some(l.photo.clone())
                                         }
-                                        ui.add_space(S);
+                                        if !l.caption().is_empty() {
+                                            ui.add_space(S);
+                                        }
                                     }
-                                    ui.add(
-                                        Label::new(RichText::new(&l.text).size(BODY).color(INK))
+                                    if !l.caption().is_empty() {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(l.caption()).size(BODY).color(INK),
+                                            )
                                             .wrap()
                                             .selectable(true),
-                                    )
-                                    .context_menu(|ui| menu(ui));
+                                        )
+                                        .context_menu(|ui| menu(ui));
+                                    }
                                 });
                         });
                         ui.add_space(M);
@@ -501,7 +519,7 @@ impl App {
                     let old = if op == "edit" {
                         chats
                             .drafts
-                            .insert(id.clone(), line.text.clone())
+                            .insert(id.clone(), line.caption().into())
                             .unwrap_or_default()
                     } else {
                         String::new()
@@ -585,18 +603,46 @@ impl App {
         }
         let draft = chats.drafts.entry(id.clone()).or_default();
         fill(ui, input, PANEL);
+        let field = Id::new(("compose", &id));
         if !editing {
             let attach = input.with_max_x(input.left() + 40.);
-            if button(ui, "attach", attach, Color32::TRANSPARENT)
-                .on_hover_text("Прикрепить JPEG или PNG до 4 МБ")
-                .clicked()
-            {
+            let pick = button(ui, "attach", attach, Color32::TRANSPARENT)
+                .on_hover_text("Выбрать файл · Ctrl+V для вставки из буфера");
+            if pick.clicked() {
                 chats.error = None;
                 a.picker.start(Some(id.clone()), ui.ctx());
             }
+            #[cfg(windows)]
+            {
+                pick.context_menu(|ui| {
+                    if ui.button("Вставить из буфера").clicked() {
+                        ui.close();
+                        if !a.picker.paste(
+                            &id,
+                            ui.ctx(),
+                            clipboard_win::seq_num().map_or(0, |n| n.get()),
+                        ) {
+                            chats.error = Some("В буфере нет картинки".into());
+                        } else {
+                            chats.error = None;
+                        }
+                    }
+                });
+                if let Some(seq) = paste
+                    && focused
+                    && !self.drawer
+                    && chats.confirm.is_none()
+                    && chats.showing.is_none()
+                    && ui.memory(|m| m.focused().is_none_or(|f| f == field))
+                    && a.picker.paste(&id, ui.ctx(), seq)
+                {
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Paste(_))));
+                    chats.error = None;
+                    focus = true;
+                }
+            }
             icon(ui, "plus", attach.center(), 16., INK);
         }
-        let field = Id::new(("compose", &id));
         let submit = ui.memory(|m| m.has_focus(field))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let area = input
@@ -633,21 +679,23 @@ impl App {
         let clicked = button(ui, "send", send, Color32::TRANSPARENT)
             .on_hover_text("Отправить")
             .clicked();
+        let can_send = !draft.trim().is_empty()
+            || attached.is_some()
+            || editing
+                && context.as_ref().is_some_and(|(_, k, _)| {
+                    state
+                        .lines
+                        .iter()
+                        .any(|l| l.peer == id && l.reference() == *k && !l.photo.is_empty())
+                });
         icon(
             ui,
             "send",
             send.center(),
             L,
-            if draft.trim().is_empty() && attached.is_none() {
-                DIM
-            } else {
-                INK
-            },
+            if !can_send { DIM } else { INK },
         );
-        if (clicked || submit)
-            && (!draft.trim().is_empty() || attached.is_some())
-            && chats.showing.is_none()
-        {
+        if (clicked || submit) && can_send && chats.showing.is_none() {
             edit.request_focus();
             let mut next = state.clone();
             let ok = match chats.context.get(&id) {

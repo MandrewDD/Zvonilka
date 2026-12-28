@@ -1,6 +1,6 @@
 [package]
 name = "zvonilka-desktop"
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 publish = false
 
@@ -14,10 +14,11 @@ cpal = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-image = {version = "0.25",default-features = false, features = ["png","ico","jpeg"]}
+image = {version = "0.25",default-features = false, features = ["png","ico","jpeg","bmp"]}
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+clipboard-win = {version="5.5",features=["std"]}
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_System_Com","Win32_Security_Cryptography","Win32_UI_Controls_Dialogs"] }
 
 [profile.release]

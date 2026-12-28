@@ -9,6 +9,26 @@ use windows_sys::Win32::{
 const TRAY: u32 = WM_APP + 183;
 const BACKGROUND: usize = 0x5A56;
 static RESTART: AtomicU32 = AtomicU32::new(0);
+// egui-winit emits Paste only when there is text. Preserve the image-only
+// shortcut for one frame, scoped to our main window, never a global hook.
+static PASTE: AtomicU32 = AtomicU32::new(0);
+pub fn take_paste() -> Option<u32> {
+    let seq = PASTE.swap(0, Ordering::Relaxed);
+    (seq != 0).then_some(seq)
+}
+fn paste_key(key: usize, flags: isize, ctrl: bool, shift: bool, alt: bool) -> bool {
+    !alt && flags & (1 << 30) == 0
+        && ((key == 0x56 && ctrl && !shift) || (key == 0x2d && shift && !ctrl))
+}
+#[test]
+fn image_paste_is_explicit_and_not_repeated() {
+    assert!(paste_key(0x56, 0, true, false, false));
+    assert!(paste_key(0x2d, 0, false, true, false));
+    assert!(!paste_key(0x56, 0, false, false, false));
+    assert!(!paste_key(0x56, 1 << 30, true, false, false));
+    assert!(!paste_key(0x56, 0, true, true, false));
+    assert!(!paste_key(0x56, 0, true, false, true));
+}
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut d = NOTIFYICONDATAW::default();
     d.cbSize = std::mem::size_of_val(&d) as _;
@@ -56,6 +76,23 @@ unsafe extern "system" fn callback(
     _: usize,
 ) -> isize {
     unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+        };
+        if msg == WM_KEYDOWN
+            && paste_key(
+                w,
+                l,
+                GetKeyState(VK_CONTROL as i32) < 0,
+                GetKeyState(VK_SHIFT as i32) < 0,
+                GetKeyState(VK_MENU as i32) < 0,
+            )
+        {
+            PASTE.store(
+                clipboard_win::seq_num().map_or(0, |n| n.get()),
+                Ordering::Relaxed,
+            );
+        }
         // Hidden windows do not get the WM_PAINT normally scheduled by
         // winit. Drive the existing eframe update on the window thread.
         if msg == WM_TIMER && w == BACKGROUND {
