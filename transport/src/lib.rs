@@ -5,6 +5,7 @@ mod quic;
 pub use group::{Participant, SessionJournal};
 pub mod account;
 pub mod chat;
+pub mod photo;
 pub mod events;
 mod https;
 mod ice;

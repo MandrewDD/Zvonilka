@@ -147,6 +147,7 @@ final class Social {
             }
             if(registration!=null&&registration.equals(push))push=null;
             JSONObject view=result.getJSONObject("data");
+            if(view.optBoolean("more_avatars"))new Handler(Looper.getMainLooper()).post(()->next=0);
             String failed=view.optString("liveError","");
             if(!failed.isEmpty()&&CallService.link!=null&&CallService.link.startsWith("zvonilka://room/"+failed+"/")){
                 CallService.lastMessage="Комната заполнена или доступ закрыт";

@@ -41,6 +41,8 @@ fn load(id: &str) -> io::Result<Chat> {
 
 #[derive(Default)]
 pub struct Chats {
+    pub photos: HashMap<String, String>,
+    showing: Option<String>,
     pub state: Option<Chat>,
     #[cfg(windows)]
     pub alerts: crate::message_notice::Queue,
@@ -56,6 +58,8 @@ impl Chats {
         if fresh {
             self.state = None;
             self.drafts.clear();
+            self.photos.clear();
+            self.showing = None;
             self.context.clear();
             self.confirm = None;
             self.search = None;
@@ -81,6 +85,7 @@ impl Chats {
         let changed = next.merge(response);
         if changed {
             save(&next)?;
+            cleanup(state, &next);
             #[cfg(windows)]
             for l in next.lines.iter().filter(|l| l.unread && !l.deleted) {
                 if !state
@@ -115,6 +120,13 @@ impl Chats {
             }
         }
         peers
+    }
+}
+fn cleanup(old: &Chat, new: &Chat) {
+    for l in old.lines.iter().filter(|l| !l.photo.is_empty()) {
+        if !new.lines.iter().any(|v| v.photo == l.photo) {
+            zvonilka_net::photo::remove(&l.photo)
+        }
     }
 }
 impl App {
@@ -230,6 +242,12 @@ impl App {
             let _ = save(state);
         }
         let context = chats.context.get(&id).cloned();
+        let editing = matches!(context, Some(("edit", _, _)));
+        let attached = if editing {
+            None
+        } else {
+            chats.photos.get(&id).cloned()
+        };
         let rows = chats
             .drafts
             .get(&id)
@@ -238,7 +256,7 @@ impl App {
                     return 1;
                 }
                 ui.painter()
-                    .layout(s.clone(), font(BODY, false), INK, w - 72.)
+                    .layout(s.clone(), font(BODY, false), INK, w - 112.)
                     .rows
                     .len()
                     .clamp(1, 4)
@@ -282,13 +300,33 @@ impl App {
                 || ui.input(|i| i.key_pressed(Key::Escape));
             icon(ui, "close", close.center(), 14., INK);
         }
-        let history = Rect::from_min_max(
-            pos2(x, top),
-            pos2(
-                r.right(),
-                input.top() - M - if context.is_some() { 36. } else { 0. },
-            ),
-        );
+        let mut bottom = input.top() - M - if context.is_some() { 36. } else { 0. };
+        if let Some(photo) = &attached {
+            bottom -= 60.;
+            let bar = rect(x, bottom, w, 56.);
+            fill(ui, bar, SIDE);
+            if crate::pictures::thumbnail(ui, rect(x + 4., bottom + 4., 64., 48.), photo) {
+                chats.showing = Some(photo.clone());
+            }
+            text(
+                ui,
+                pos2(x + 80., bottom + 28.),
+                "Оригинал",
+                BODY,
+                false,
+                INK,
+            );
+            let close = bar.with_min_x(bar.right() - 40.);
+            icon(ui, "close", close.center(), 14., DIM);
+            if hit(ui, "detach", close)
+                .on_hover_text("Убрать изображение")
+                .clicked()
+            {
+                chats.photos.remove(&id);
+                zvonilka_net::photo::remove(photo);
+            }
+        }
+        let history = Rect::from_min_max(pos2(x, top), pos2(r.right(), bottom));
         let mut action = None;
         let quotes: HashMap<_, _> = state
             .lines
@@ -406,6 +444,16 @@ impl App {
                                             .truncate(),
                                         );
                                     }
+                                    if !l.photo.is_empty() {
+                                        let (box_, _) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 168.),
+                                            Sense::hover(),
+                                        );
+                                        if crate::pictures::thumbnail(ui, box_, &l.photo) {
+                                            chats.showing = Some(l.photo.clone())
+                                        }
+                                        ui.add_space(S);
+                                    }
                                     ui.add(
                                         Label::new(RichText::new(&l.text).size(BODY).color(INK))
                                             .wrap()
@@ -432,6 +480,16 @@ impl App {
                     }
                 });
         });
+        if let Some(photo) = &chats.showing
+            && (!(attached.as_ref() == Some(photo)
+                || state
+                    .lines
+                    .iter()
+                    .any(|l| l.peer == id && !l.deleted && &l.photo == photo))
+                || crate::pictures::viewer(ui.ctx(), photo))
+        {
+            chats.showing = None;
+        }
         let mut focus = false;
         if let Some((op, line)) = action {
             match op {
@@ -501,6 +559,7 @@ impl App {
                         op
                     };
                     if next.act(&id, &msg, mine, operation, "") && save(&next).is_ok() {
+                        cleanup(state, &next);
                         *state = next;
                         a.next = None;
                         chats.error = None;
@@ -526,11 +585,23 @@ impl App {
         }
         let draft = chats.drafts.entry(id.clone()).or_default();
         fill(ui, input, PANEL);
+        if !editing {
+            let attach = input.with_max_x(input.left() + 40.);
+            if button(ui, "attach", attach, Color32::TRANSPARENT)
+                .on_hover_text("Прикрепить JPEG или PNG до 4 МБ")
+                .clicked()
+            {
+                chats.error = None;
+                a.picker.start(Some(id.clone()), ui.ctx());
+            }
+            icon(ui, "plus", attach.center(), 16., INK);
+        }
         let field = Id::new(("compose", &id));
         let submit = ui.memory(|m| m.has_focus(field))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let area = input
             .shrink2(Vec2::splat(M))
+            .with_min_x(input.left() + if editing { M } else { 44. })
             .with_max_x(input.right() - 56.);
         let edit = ui
             .scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -567,15 +638,27 @@ impl App {
             "send",
             send.center(),
             L,
-            if draft.trim().is_empty() { DIM } else { INK },
+            if draft.trim().is_empty() && attached.is_none() {
+                DIM
+            } else {
+                INK
+            },
         );
-        if (clicked || submit) && !draft.trim().is_empty() {
+        if (clicked || submit)
+            && (!draft.trim().is_empty() || attached.is_some())
+            && chats.showing.is_none()
+        {
             edit.request_focus();
             let mut next = state.clone();
             let ok = match chats.context.get(&id) {
                 Some(("edit", key, _)) => next.act(&id, &key[1..], true, "edit", draft),
-                Some((_, key, _)) => next.respond(&id, &p.name, draft, key),
-                None => next.send(&id, &p.name, draft),
+                other => next.attach(
+                    &id,
+                    &p.name,
+                    draft,
+                    other.map_or("", |(_, k, _)| k.as_str()),
+                    attached.as_deref().unwrap_or(""),
+                ),
             };
             if !ok {
                 chats.error = Some("Слишком длинное сообщение или очередь заполнена".into());
@@ -586,6 +669,10 @@ impl App {
                 draft.clear();
                 if let Some(("edit", _, old)) = chats.context.remove(&id) {
                     *draft = old;
+                }
+                cleanup(state, &next);
+                if !editing {
+                    chats.photos.remove(&id);
                 }
                 *state = next;
                 a.next = Some(Instant::now());

@@ -16,6 +16,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 public final class MainActivity extends Activity {
+    final Pictures pictures=new Pictures(this);
     private static final int FG=0xfff2f2f5, DIM=0xffa4a4ab, PANEL=0xff232327, LIGHT=0xff343439;
     private static final String[] MODES={"Автоматически","Без TURN","Только напрямую"};
     private final Handler timer=new Handler(Looper.getMainLooper());
@@ -324,6 +325,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
+        if(result==RESULT_OK&&data!=null&&data.getData()!=null)pictures.result(code,data.getData());
         if(code==Updater.PERMISSION)install(false);
         if(code==SAVE_LOG && result==RESULT_OK && data!=null && data.getData()!=null){
             android.net.Uri uri=data.getData();
@@ -427,6 +429,13 @@ public final class MainActivity extends Activity {
             name.setText(p.getString("name")+(p.optBoolean("leader")?"   ·   Хост комнаты":"")+(muted?"   ·   микрофон выкл.":""));
             Level bars=(Level)name.getTag();
             if(bars==null){bars=new Level(dp(34),dp(18));name.setTag(bars);name.setCompoundDrawables(null,null,bars,null);}
+            String uid="";
+            JSONArray online=lastView==null?null:lastView.optJSONArray("people");
+            if(online!=null)for(int j=0;j<online.length();j++){
+                JSONObject person=online.optJSONObject(j);
+                if(person.optInt("slot")==id){uid=person.optString("id");break;}
+            }
+            Pictures.avatar(name,lastView,uid);
             bars.setLevel(muted?0:(int)(10000*level));
             ((TextView)row.getChildAt(1)).setText(p.getString("route")+"   ·   "+p.getInt("volume")+"%");
         }
@@ -501,6 +510,7 @@ public final class MainActivity extends Activity {
             status.setText(ready?"На связи":state.getString("route"));
             if(!Boolean.valueOf(ready).equals(status.getTag())){leading(status,ready?R.drawable.ic_signal:0);status.setTag(ready);}
             me.setText(CallService.name+"   ·   вы"+(saved!=null&&state.optBoolean("leader")?"   ·   Хост комнаты":""));
+            if(lastView!=null)Pictures.avatar(me,lastView,lastView.optString("me"));
             participants(state.getJSONArray("peers"));
             microphone.setEnabled(ready||!c.muted);
             microphone.setAlpha(microphone.isEnabled()?1f:0.55f);
@@ -524,6 +534,7 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     @Override protected void onDestroy(){
+        pictures.stop();
         if(dialog!=null)dialog.dismiss();
         super.onDestroy();
     }
@@ -573,7 +584,11 @@ public final class MainActivity extends Activity {
             name.setText(nick);
             prefs.edit().putString("name",nick).apply();
         }
-        if(!room)trailing(item(line(),nick.isEmpty()?"Аккаунт":nick,1,v->profile()),R.drawable.ic_down);
+        if(!room){
+            TextView profile=item(line(),nick.isEmpty()?"Аккаунт":nick,1,v->profile());
+            trailing(profile,R.drawable.ic_down);
+            if(lastView!=null)Pictures.avatar(profile,lastView,lastView.optString("me"));
+        }
         Chats store=Social.chats;
         renderedLines=store==null?null:store.lines();
         if(lastView==null)item(line(),"Нет связи с контактами",1,v->Social.tick(this,true));
@@ -602,9 +617,10 @@ public final class MainActivity extends Activity {
             String id=p.optString("id"),label=p.optString("name");
             seen.add(id);
             LinearLayout row=line();
-            item(row,label+(p.optInt("blocked")==1?"   ·   блок":store!=null&&store.unread(id)?"   ·   новое":""),1,v->{
+            TextView contact=item(row,label+(p.optInt("blocked")==1?"   ·   блок":store!=null&&store.unread(id)?"   ·   новое":""),1,v->{
                 if(p.optInt("blocked")==1)menu(id,label,0);else chat(id,label,true);
             });
+            Pictures.avatar(contact,lastView,id);
             iconButton(row,R.drawable.ic_more,"Меню контакта",v->menu(id,label,0));
         }
         if(book.length()==0&&lastView!=null)item(line(),"Добавление доступно в звонке",1,null).setTextColor(DIM);
@@ -713,8 +729,17 @@ public final class MainActivity extends Activity {
             }
         }
     }
+    void avatar(String value){
+        try{Social.submit(this,new JSONObject().put("action","avatar").put("avatar",value),this);}
+        catch(Exception e){toast("Не удалось обновить аватарку");}
+    }
     private void profile(){
-        new AlertDialog.Builder(this).setItems(new String[]{"Изменить ник","Аккаунт"},(d,i)->{
+        JSONObject avatars=lastView==null?null:lastView.optJSONObject("avatars");
+        boolean has=avatars!=null&&avatars.has(lastView.optString("me"));
+        String[] actions=has?new String[]{"Изменить ник","Аккаунт","Изменить аватарку","Удалить аватарку"}:new String[]{"Изменить ник","Аккаунт","Выбрать аватарку"};
+        new AlertDialog.Builder(this).setItems(actions,(d,i)->{
+            if(i==2){pictures.pick(null);return;}
+            if(i==3){avatar("");return;}
             if(i==1){new Account(this).show();return;}
             EditText field=new EditText(this);
             field.setSingleLine();field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});

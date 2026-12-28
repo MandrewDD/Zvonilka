@@ -15,6 +15,10 @@ final class Native {
     static native int events();
     static native void watch(String token,String key);
     static native String chat(String cache,String command);
+    static native void photoDir(String path);
+    static native String packPhoto(byte[] bytes);
+    static native byte[] photoBytes(String handle);
+    static native void forgetPhoto(String handle);
     static native String account(String request);
     static native void mute(boolean muted);
     static native void capture(byte[] pcm);

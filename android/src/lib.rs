@@ -277,6 +277,51 @@ pub extern "system" fn Java_org_zvonilka_app_Native_watch(
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_photoDir(
+    mut env: JNIEnv,
+    _: JClass,
+    path: JString,
+) {
+    if let Ok(dir) = env.get_string(&path) {
+        zvonilka_net::photo::init(String::from(dir).into());
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_packPhoto(
+    env: JNIEnv,
+    _: JClass,
+    bytes: JByteArray,
+) -> jstring {
+    env.convert_byte_array(bytes)
+        .ok()
+        .and_then(|x| zvonilka_net::photo::prepare(&x))
+        .map_or(std::ptr::null_mut(), |s| string(&env, &s))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_photoBytes(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: JString,
+) -> jni::sys::jbyteArray {
+    let Some(id) = env.get_string(&handle).ok().map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    zvonilka_net::photo::read(&id)
+        .and_then(|b| env.byte_array_from_slice(&b).ok())
+        .map_or(std::ptr::null_mut(), |a| a.into_raw())
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_zvonilka_app_Native_forgetPhoto(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: JString,
+) {
+    if let Ok(id) = env.get_string(&handle) {
+        zvonilka_net::photo::remove(&String::from(id));
+    }
+}
+
 // Local-only cache adapter. Java stores the returned cache under Android
 // Keystore protection. Only the separate wire object goes to the Worker.
 #[unsafe(no_mangle)]
@@ -302,11 +347,12 @@ pub extern "system" fn Java_org_zvonilka_app_Native_chat(
         }
         let dirty = match cmd["op"].as_str()? {
             "send" => {
-                if !chat.respond(
+                if !chat.attach(
                     cmd["peer"].as_str()?,
                     cmd["name"].as_str()?,
                     cmd["text"].as_str()?,
                     cmd["reply"].as_str().unwrap_or(""),
+                    cmd["photo"].as_str().unwrap_or(""),
                 ) {
                     return None;
                 }

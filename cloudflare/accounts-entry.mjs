@@ -50,7 +50,7 @@ export class ChatBox extends DurableObject {
     }
   }
 
-  poll(device,key,acks,now){
+  poll(device,key,acks,now,images=false){
     this.prune(now);
     if(this.devices.size>=12&&!this.devices.has(device))this.devices.delete(this.devices.keys().next().value);
     this.devices.set(device,{key,until:now+24});
@@ -64,7 +64,9 @@ export class ChatBox extends DurableObject {
     }
     const inbox=[];
     for(const p of this.pending.values()){
-      if(p.device===device&&p.dest===key)inbox.push({from:p.from,name:p.name,id:p.id,body:p.body,key:p.key});
+      if(p.device!==device||p.dest!==key||p.photo&&!images)continue;
+      inbox.push({from:p.from,name:p.name,id:p.id,body:p.body,key:p.key,photo:p.photo});
+      if(p.photo)break;
       if(inbox.length>=12)break;
     }
     return inbox;
@@ -90,7 +92,9 @@ export class ChatBox extends DurableObject {
       if(!receiver){missingDevice=true;continue;}
       const device=receiver[0];
       if(!live.some(s=>s.device===device&&s.key===dest))queuedOffline=true;
-      this.pending.set(k,{device,from,name,key,dest,body,id,until:now+18});
+      const photo=packet.photo;
+      if(photo&&Array.from(this.pending.values()).filter(p=>p.photo).length>=3)continue;
+      this.pending.set(k,{device,from,name,key,dest,body,id,photo,until:now+(photo?60:18)});
     }
     for(const {ws,device} of live)if(packets.some(p=>this.pending.get(from+":"+p.id)?.device===device)){
       try{ws.send("sync");}catch{}
@@ -103,6 +107,7 @@ export class ChatBox extends DurableObject {
       this.wakeAfter=now+45;
       if(queuedOffline)this.packetWakeAfter=now+2;
     }
-    return {key:keyOut,delivered,devices:confirmed,wake};
+    const held=ids.filter(id=>this.pending.get(from+":"+id)?.photo);
+    return {key:keyOut,delivered,devices:confirmed,wake,held};
   }
 }

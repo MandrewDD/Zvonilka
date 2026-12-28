@@ -7,6 +7,7 @@ mod invitation;
 #[cfg(windows)]
 mod message_notice;
 mod paint;
+mod pictures;
 mod room;
 mod settings;
 mod spectrum;
@@ -457,6 +458,9 @@ impl eframe::App for App {
 mod tests;
 
 fn main() -> eframe::Result {
+    if let Some(path) = Preferences::path().and_then(|p| p.parent().map(|d| d.to_owned())) {
+        zvonilka_net::photo::init(path);
+    }
     let icon = image::load_from_memory_with_format(
         include_bytes!("../../app.ico"),
         image::ImageFormat::Ico,

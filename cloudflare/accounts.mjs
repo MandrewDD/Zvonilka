@@ -9,6 +9,25 @@ const hex = bytes => Array.from(new Uint8Array(bytes), x=>x.toString(16).padStar
 const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
 const clock = () => Math.floor(Date.now()/1000);
 const lifetime = 90 * 86400;
+// Both clients re-encode profile images as small square JPEGs. Reject
+// unexpected sizes at the boundary, before storing anything in D1.
+function avatarSizeOK(jpeg){
+  if(typeof jpeg!=="string"||jpeg.length>8192||!/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(jpeg))return false;
+  let raw;
+  try{raw=atob(jpeg);}catch{return false;}
+  const word=i=>(raw.charCodeAt(i)<<8)|raw.charCodeAt(i+1);
+  if(word(raw.length-2)!==0xffd9)return false;
+  for(let i=2;i+10<raw.length;){
+    const marker=word(i),size=word(i+2);
+    if(size<2||i+2+size>raw.length||marker===0xffda)return false;
+    if(marker===0xffc0||marker===0xffc2){
+      const edge=word(i+5);
+      return edge>0&&edge<=96&&edge===word(i+7);
+    }
+    i+=size+2;
+  }
+  return false;
+}
 const db = (env,sql,...params) => env.DB.prepare(sql).bind(...params);
 const digest = async token => hex(await crypto.subtle.digest("SHA-256",utf8.encode(token)));
 
@@ -120,8 +139,11 @@ export async function handle(request,env,send=deliver,now=clock(),ctx) {
     const limiter=path==="/v1/sync"?env.SYNC_LIMIT:path==="/v1/code"?env.MAIL_LIMIT:env.AUTH_LIMIT;
     if(!(await limiter.limit({key})).success) return error("slow_down",429);
     if(path==="/v1/me" || path==="/v1/logout") return await session(env,request,path,now);
-    const max=path==="/v1/sync"?32768:1024;
-    if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json") ||
+    const type=request.headers.get("Content-Type")?.toLowerCase();
+    const binary=path==="/v1/sync"&&type==="application/octet-stream";
+    const max=binary?65537+4194332:path==="/v1/sync"?65536:1024;
+    if(binary&&!/^Bearer [0-9a-f]{64}$/.test(request.headers.get("Authorization")||""))return error("unauthorized",401);
+    if(!binary&&!type?.startsWith("application/json") ||
        !request.body || Number(request.headers.get("Content-Length"))>max) return error("invalid",400);
     const reader=request.body.getReader();
     const bytes=new Uint8Array(max);
@@ -132,11 +154,19 @@ export async function handle(request,env,send=deliver,now=clock(),ctx) {
       if(used+value.length>bytes.length){await reader.cancel();return error("invalid",400);}
       bytes.set(value,used);used+=value.length;
     }
+    const end=binary?bytes.subarray(0,used).indexOf(10):used;
+    if(end<1||end>65536||binary&&(used-end-1<31||used-end-1>4194332))return error("invalid",400);
     let input;
-    try{input=JSON.parse(new TextDecoder().decode(bytes.subarray(0,used)));}
+    try{input=JSON.parse(new TextDecoder().decode(bytes.subarray(0,end)));}
     catch{return error("invalid",400);}
     if(!input || typeof input!=="object") return error("invalid",400);
-    if(path==="/v1/sync")return await sync(env,request,input,now,ctx);
+    if(path==="/v1/sync"){
+      const packets=input.chat?.packets;
+      const blobs=Array.isArray(packets)?packets.filter(p=>p?.photo!==undefined):[];
+      if(blobs.length!==(binary?1:0)||binary&&blobs[0].photo!==true)return error("invalid",400);
+      if(binary)blobs[0].photo=bytes.slice(end+1,used);
+      return await sync(env,request,input,now,ctx);
+    }
     return path==="/v1/code"?await start(env,input,now,send):await finish(env,input,now);
   } catch {return error("unavailable",503);}
 }
@@ -223,7 +253,16 @@ async function sync(env,request,x,now,ctx){
     if(directory instanceof Response)return directory;
     joined=directory.joined;
   }
-  if(["add","remove","block","unblock","invite"].includes(action)){
+  if(action==="avatar"){
+    const jpeg=x.avatar;
+    if(jpeg!==""&&!avatarSizeOK(jpeg))return error("invalid",400);
+    if(jpeg)await q("INSERT OR REPLACE INTO avatars(account,rev,jpeg) VALUES(?,?,?)",me,random(8),jpeg).run();
+    else await q("DELETE FROM avatars WHERE account=?",me).run();
+    if(ctx&&env.CHAT){
+      const listeners=await q("SELECT owner FROM book WHERE target=? AND contact=1 AND blocked=0 LIMIT 20",me).all();
+      for(const row of listeners.results)ctx.waitUntil(env.CHAT.getByName(row.owner).changed(""));
+    }
+  }else if(["add","remove","block","unblock","invite"].includes(action)){
     if(!isId(target)||target===me)return error("invalid",400);
     if(action==="add"){
       const a=await q(`INSERT INTO book(owner,target,contact) SELECT ?,id,1 FROM (${matches}) WHERE id=? AND slot=?
@@ -291,7 +330,27 @@ async function sync(env,request,x,now,ctx){
   // A chat outage must not turn a successfully claimed invitation into an error.
   let chat=null;
   if(x.chat&&name&&env.CHAT)try{chat=await exchange(env,me,name,device,x.chat,now,ctx);}catch{}
-  return json({...directory,me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat});
+  const out={...directory,me,name,contacts:book.results,invites:inbox.results,people:people.results,joined,chat};
+  if(x.avatar_tags&&typeof x.avatar_tags==="object"){
+    const ids=[...new Set([me,...book.results.filter(p=>p.contact&&!p.blocked).map(p=>p.id),...people.results.map(p=>p.id),...inbox.results.map(p=>p.sender)])];
+    const known=ids.map(id=>[id,typeof x.avatar_tags[id]==="string"?x.avatar_tags[id]:""]);
+    const rows=await q(`SELECT a.account,a.rev,CASE WHEN a.rev=json_extract(j.value,'$[1]') THEN NULL ELSE a.jpeg END AS pic
+      FROM json_each(?) j JOIN avatars a ON a.account=json_extract(j.value,'$[0]')
+      WHERE NOT EXISTS(SELECT 1 FROM book WHERE blocked=1 AND ((owner=? AND target=a.account) OR (owner=a.account AND target=?)))`,JSON.stringify(known),me,me).all();
+    out.avatars={};
+    let sent=0;
+    for(const row of rows.results){
+      if(row.pic&&++sent>8){out.more_avatars=true;continue;}
+      out.avatars[row.account]=[row.rev,row.pic];
+    }
+  }
+  const withPhoto=chat?.inbox?.find(p=>p.photo);
+  if(withPhoto){
+    const blob=withPhoto.photo;
+    delete withPhoto.photo;
+    return new Response(new Blob([JSON.stringify(out),"\n",blob]),{headers:{"Content-Type":"application/octet-stream","Cache-Control":"no-store"}});
+  }
+  return json(out);
 }
 
 // HTTP v1 data-only invalidation. The app fetches the actual inbox using
@@ -338,7 +397,7 @@ async function exchange(env,me,name,device,x,now,ctx){
   if(!validKey(x.key)||!Array.isArray(x.acks)||x.acks.length>12||
      !x.acks.every(a=>isId(a?.from)&&isId(a?.id)))return null;
   const chat=env.CHAT.getByName(me);
-  let inbox=await chat.poll(device,x.key,x.acks,now);
+  let inbox=await chat.poll(device,x.key,x.acks,now,x.images===true);
   const target=x.to;
   if(!inbox.length&&!target)return {inbox};
   const peers=new Set(inbox.map(p=>p.from));
@@ -355,5 +414,5 @@ async function exchange(env,me,name,device,x,now,ctx){
     !x.packets.every(p=>isId(p?.id)&&x.ids.includes(p.id)&&validKey(p.dest)&&typeof p.body==="string"&&/^[\w-]{64,3400}$/.test(p.body)))return {inbox};
   const result=await env.CHAT.getByName(target).deliver(me,name,x.key,x.ids,x.packets,now);
   if(result.wake&&env.FCM_SERVICE&&ctx)ctx.waitUntil(notify(env,target,now,"chat").catch(()=>{}));
-  return {inbox,to:target,key:result.key,delivered:result.delivered,devices:result.devices};
+  return {inbox,to:target,key:result.key,delivered:result.delivered,devices:result.devices,held:result.held};
 }

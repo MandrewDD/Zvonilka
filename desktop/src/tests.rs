@@ -217,6 +217,45 @@ fn render_account_preview() {
 
 #[cfg(windows)]
 #[test]
+fn original_picture_can_be_sent_without_text() {
+    let root = std::env::temp_dir().join(format!("zv-picture-test-{}", std::process::id()));
+    zvonilka_net::photo::init(root.clone());
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(320, 200)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    let handle = zvonilka_net::photo::prepare(data.get_ref()).unwrap();
+    let mut t = UiTest::new();
+    t.app.account.fixture();
+    t.frame(vec![]);
+    t.click(65., 146.);
+    let id = t.app.account.selection.clone().unwrap();
+    t.app.account.chats.photos.insert(id, handle.clone());
+    t.frame(vec![]);
+    t.click(634., 514.);
+    let last = t
+        .app
+        .account
+        .chats
+        .state
+        .as_ref()
+        .unwrap()
+        .lines
+        .last()
+        .unwrap();
+    assert_eq!(last.photo, handle);
+    assert_eq!(last.text, "Изображение");
+    assert_eq!(
+        zvonilka_net::photo::read(&handle).unwrap(),
+        data.into_inner()
+    );
+    assert!(t.app.account.chats.photos.is_empty());
+    zvonilka_net::photo::remove(&handle);
+    let _ = std::fs::remove_dir(root.join("photos"));
+    let _ = std::fs::remove_dir(root);
+}
+#[cfg(windows)]
+#[test]
 fn signed_chat_sends_with_button_and_enter() {
     let mut t = UiTest::new();
     t.app.account.fixture();

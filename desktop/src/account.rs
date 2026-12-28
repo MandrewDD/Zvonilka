@@ -82,6 +82,7 @@ pub struct Panel {
     started: bool,
     pub next: Option<Instant>,
     pub chats: crate::chat::Chats,
+    pub picker: crate::pictures::Picker,
     pub queued: Option<serde_json::Value>,
     last_room: String,
     saved_menu: Option<String>,
@@ -128,6 +129,28 @@ impl Panel {
         self.busy = Some(std::thread::spawn(move || req.run()));
     }
     pub fn poll(&mut self, ctx: &Context, prefs: &Preferences) {
+        if self.queued.is_none()
+            && let Some((peer, result)) = self.picker.poll(ctx)
+        {
+            match result {
+                Ok(Some(value)) => {
+                    if let Some(id) = peer {
+                        if let Some(old) = self.chats.photos.insert(id, value) {
+                            zvonilka_net::photo::remove(&old)
+                        }
+                    } else {
+                        self.send(json!({"action":"avatar","avatar":value}));
+                        self.note = "Обновляем аватарку…".into();
+                    }
+                }
+                Err(e) => {
+                    self.note = e.into();
+                    self.message = Some(e.into());
+                    self.chats.error = Some(e.into())
+                }
+                _ => {}
+            }
+        }
         let Some(job) = self.busy.as_ref() else {
             return;
         };
@@ -142,6 +165,9 @@ impl Panel {
         let action = std::mem::take(&mut self.sync_action);
         match reply {
             Reply::Synced { mut data } => {
+                if data.more_avatars {
+                    self.next = None;
+                }
                 self.note.clear();
                 self.joined = data.joined.take();
                 if !data.live_error.is_empty() {
@@ -207,6 +233,7 @@ impl Panel {
                 self.token = None;
                 self.data = Default::default();
                 self.chats = Default::default();
+                self.picker = Default::default();
                 self.queued = None;
                 self.menu = None;
                 self.remove = None;
@@ -255,9 +282,39 @@ impl Panel {
                 self.send(json!({"action":"rename","name":self.nickname}));
                 self.open = false;
             }
+            let current = self.data.avatars.get(&self.data.me);
+            crate::pictures::avatar(ui, current, 0, x, y + 130., 44.);
             if label_button(
                 ui,
-                rect(x, y + 104., w, LARGE),
+                rect(x + 56., y + 108., w - 112., 44.),
+                if current.is_some() {
+                    "Изменить аватарку"
+                } else {
+                    "Выбрать аватарку"
+                },
+                "",
+                PANEL,
+                BODY,
+            )
+            .clicked()
+                && !busy
+            {
+                self.picker.start(None, ui.ctx());
+            }
+            if current.is_some() {
+                let clear = rect(x + w - 44., y + 108., 44., 44.);
+                icon(ui, "close", clear.center(), 14., DIM);
+                if hit(ui, "remove-avatar", clear)
+                    .on_hover_text("Удалить аватарку")
+                    .clicked()
+                    && !busy
+                {
+                    self.send(json!({"action":"avatar","avatar":""}));
+                }
+            }
+            if label_button(
+                ui,
+                rect(x, y + 168., w, LARGE),
                 "Выйти на этом устройстве",
                 "",
                 PANEL,
@@ -623,7 +680,14 @@ impl App {
                     if profile_resp.clicked() {
                         a.show()
                     }
-                    crate::ui::avatar(ui, 0, profile.left() + M, profile.center().y, 2.4);
+                    crate::pictures::avatar(
+                        ui,
+                        a.data.avatars.get(&a.data.me),
+                        0,
+                        profile.left() + M,
+                        profile.center().y,
+                        24.,
+                    );
                     limited(
                         ui,
                         profile
@@ -676,7 +740,14 @@ impl App {
                         );
                         let index =
                             usize::from_str_radix(p.id.get(..2).unwrap_or(""), 16).unwrap_or(1);
-                        crate::ui::avatar(ui, index, row.left() + M, row.center().y, 2.4);
+                        crate::pictures::avatar(
+                            ui,
+                            a.data.avatars.get(&p.id),
+                            index,
+                            row.left() + M,
+                            row.center().y,
+                            24.,
+                        );
                         if a.chats.unread(&p.id) {
                             ui.painter()
                                 .circle_filled(bounds.right_center() - vec2(M, 0.), S, INK);

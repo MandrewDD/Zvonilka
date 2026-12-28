@@ -24,6 +24,16 @@ final class ChatDialog extends Dialog {
     private TextView status,context,find;
     private JSONObject editing,reply;
     private String original="";
+    private String photo="";
+    private LinearLayout attachment;
+    private ImageView preview;
+    private boolean sending;
+    void attach(String handle,android.graphics.Bitmap bitmap){
+        if(!photo.isEmpty())Native.forgetPhoto(photo);
+        photo=handle;
+        preview.setImageBitmap(bitmap);
+        attachment.setVisibility(handle.isEmpty()?View.GONE:View.VISIBLE);
+    }
     private JSONArray shown;
 
     ChatDialog(MainActivity a,Chats chats,String id,String name,Runnable call){
@@ -48,6 +58,7 @@ final class ChatDialog extends Dialog {
         close.setContentDescription("Закрыть чат");close.setOnClickListener(v->dismiss());
         row.addView(close,new LinearLayout.LayoutParams(dp(42),dp(48)));
         TextView title=text(nick,18,0xffededee);title.setTypeface(Typeface.DEFAULT_BOLD);
+        Pictures.avatar(title,Social.current(),peer);
         title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         search=new EditText(getContext());search.setHint("Поиск по сообщениям…");
@@ -80,8 +91,19 @@ final class ChatDialog extends Dialog {
         context.setSingleLine(true);context.setEllipsize(TextUtils.TruncateAt.END);
         context.setVisibility(View.GONE);context.setOnClickListener(v->clearContext());root.addView(context);
         status=text("",13,0xffbbbbc2);root.addView(status);
+        attachment=new LinearLayout(getContext());attachment.setGravity(Gravity.CENTER_VERTICAL);
+        preview=new ImageView(getContext());attachment.addView(preview,new LinearLayout.LayoutParams(dp(78),dp(56)));
+        preview.setOnClickListener(v->owner.pictures.open(photo));
+        attachment.addView(text("Оригинал",14,0xffededee),new LinearLayout.LayoutParams(0,-2,1));
+        TextView remove=text("Убрать",14,0xffcacacc);
+        remove.setOnClickListener(v->{if(!sending)attach("",null);});
+        remove.setGravity(Gravity.CENTER);attachment.addView(remove,new LinearLayout.LayoutParams(dp(78),dp(48)));
+        attachment.setVisibility(View.GONE);root.addView(attachment);
         LinearLayout bar=new LinearLayout(getContext());
         bar.setBackgroundColor(0xff19191d);
+        TextView pick=text("+",25,0xffededee);pick.setGravity(Gravity.CENTER);pick.setContentDescription("Прикрепить изображение");
+        pick.setOnClickListener(v->{if(!sending&&editing==null)owner.pictures.pick(this);});
+        bar.addView(pick,new LinearLayout.LayoutParams(dp(42),dp(52)));
         input=new EditText(getContext());input.setBackgroundColor(0);input.setHint("Сообщение…");
         input.setPadding(dp(12),0,dp(4),0);
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -109,6 +131,7 @@ final class ChatDialog extends Dialog {
         setContentView(root);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setOnDismissListener(d->{
+            if(!sending&&!photo.isEmpty())Native.forgetPhoto(photo);
             store.drafts.put(peer,editing==null?input.getText().toString():original);
             store.focus("");
         });
@@ -149,6 +172,7 @@ final class ChatDialog extends Dialog {
                 owner.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Звонилка",s));return;
             }
             if(op.equals("reply")||op.equals("edit")){
+                if(op.equals("edit")&&!photo.isEmpty()){owner.pictures.note("Сначала уберите вложение");return;}
                 clearContext();
                 if(op.equals("edit")){editing=l;original=input.getText().toString();input.setText(s);input.setSelection(input.length());}
                 else reply=l;
@@ -164,13 +188,17 @@ final class ChatDialog extends Dialog {
     private void send(){
         if(!input.isEnabled())return;
         String s=input.getText().toString().trim();
-        if(s.isEmpty())return;
+        if(s.isEmpty()&&photo.isEmpty())return;
         try{
             JSONObject cmd=new JSONObject().put("op","send").put("peer",peer).put("name",nick).put("text",s);
+            if(!photo.isEmpty())cmd.put("photo",photo);
             if(editing!=null)cmd.put("op","edit").put("id",editing.getString("id")).put("mine",true);
             if(reply!=null)cmd.put("reply",ref(reply));
-            input.setEnabled(false);
+            input.setEnabled(false);sending=true;
             Social.change(owner,cmd,ok->{
+                sending=false;
+                if(ok){photo="";attach("",null);}
+                else if(!isShowing()&&!photo.isEmpty())Native.forgetPhoto(photo);
                 input.setEnabled(true);
                 if(ok){find.setText("Поиск");search.setVisibility(View.GONE);search.setText("");input.setText("");clearContext();store.drafts.remove(peer);refresh();scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
                 else Toast.makeText(owner,"Сообщение не сохранено. Проверьте длину и место на устройстве",Toast.LENGTH_LONG).show();
@@ -211,6 +239,12 @@ final class ChatDialog extends Dialog {
             if(!l.optString("reply").isEmpty()){
                 TextView quote=text("↳ "+quotes.getOrDefault(l.optString("reply"),"Сообщение удалено"),14,0xffa4a4ab);
                 quote.setSingleLine(true);quote.setEllipsize(TextUtils.TruncateAt.END);tile.addView(quote);
+            }
+            String handle=l.optString("photo");
+            if(!handle.isEmpty()){
+                ImageView image=owner.pictures.thumbnail(handle);
+                image.setOnLongClickListener(v->{menu(l);return true;});
+                tile.addView(image,new LinearLayout.LayoutParams(-1,dp(168)));
             }
             TextView body=text(l.optString("text"),16,0xffededee);
             body.setOnLongClickListener(v->{menu(l);return true;});

@@ -1,6 +1,39 @@
 //! Optional account API. The call path never waits for account availability.
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use std::{collections::BTreeMap, sync::Mutex};
+
+// Only reuse entries explicitly returned for this authenticated account.
+static PICTURES: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+fn prepare_sync(data: &mut serde_json::Value) {
+    if let Ok(cache) = PICTURES.lock() {
+        let tags: BTreeMap<_, _> = cache.iter().map(|(id, (tag, _))| (id, tag)).collect();
+        data["avatar_tags"] = serde_json::json!(tags);
+    }
+}
+fn finish_sync(v: &mut serde_json::Value) {
+    if let Some(values) = v.get_mut("avatars").and_then(|a| a.as_object_mut())
+        && let Ok(mut cache) = PICTURES.lock()
+    {
+        let mut next = BTreeMap::new();
+        values.retain(|id, entry| {
+            let Some(tag) = entry[0].as_str().map(str::to_owned) else {
+                return false;
+            };
+            let pic = entry[1].as_str().map(str::to_owned).or_else(|| {
+                cache
+                    .get(id)
+                    .filter(|(t, _)| *t == tag)
+                    .map(|(_, s)| s.clone())
+            });
+            let Some(pic) = pic else { return false };
+            next.insert(id.clone(), (tag, pic.clone()));
+            *entry = serde_json::Value::String(pic);
+            true
+        });
+        *cache = next;
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -78,7 +111,7 @@ impl Request {
             Err(_) => Reply::error(OFFLINE),
         }
     }
-    async fn send(self, base: &str) -> Option<Reply> {
+    async fn send(mut self, base: &str) -> Option<Reply> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
@@ -87,10 +120,24 @@ impl Request {
             .build()
             .ok()?;
         let route = |path: &str| http.post(format!("{base}/v1/{path}"));
-        let request = match &self {
+        if let Self::Sync { data, .. } = &mut self {
+            prepare_sync(data);
+        }
+        let request = match &mut self {
             Self::Code { .. } => route("code").json(&self),
             Self::Verify { .. } => route("verify").json(&self),
-            Self::Sync { token, data } => route("sync").bearer_auth(token).json(data),
+            Self::Sync { token, data } => {
+                let req = route("sync").bearer_auth(token);
+                if let Some(bytes) = super::photo::upload(data) {
+                    let mut packet = serde_json::to_vec(data).ok()?;
+                    packet.push(b'\n');
+                    packet.extend_from_slice(&bytes);
+                    req.header("Content-Type", "application/octet-stream")
+                        .body(packet)
+                } else {
+                    req.json(data)
+                }
+            }
             Self::Me { token } => route("me").bearer_auth(token),
             Self::Logout { token } => route("logout").bearer_auth(token),
         };
@@ -98,12 +145,22 @@ impl Request {
         let status = response.status().as_u16();
         let mut body = Vec::new();
         while let Some(bytes) = response.chunk().await.ok()? {
-            if body.len() + bytes.len() > 262144 {
+            if body.len() + bytes.len() > 7 * 1024 * 1024 {
                 return None;
             }
             body.extend_from_slice(&bytes);
         }
-        let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        let envelope = if response.headers().get("Content-Type")?.to_str().ok()?
+            == "application/octet-stream"
+        {
+            let i = body.iter().position(|b| *b == b'\n')?;
+            super::photo::stage(&body[i + 1..]);
+            &body[..i]
+        } else {
+            &body
+        };
+        let mut v: serde_json::Value = serde_json::from_slice(envelope).ok()?;
+        drop(body);
         if status != 200 {
             return Some(match status {
                 401 => Reply::SignedOut,
@@ -130,9 +187,12 @@ impl Request {
                 .map(str::to_owned)
         };
         Some(match self {
-            Self::Sync { .. } => Reply::Synced {
-                data: serde_json::from_value(v.clone()).ok()?,
-            },
+            Self::Sync { .. } => {
+                finish_sync(&mut v);
+                Reply::Synced {
+                    data: serde_json::from_value(v).ok()?,
+                }
+            }
             Self::Code { .. } => Reply::Sent {
                 challenge: field("challenge", 32)?,
             },
@@ -314,6 +374,39 @@ mod tests {
         exchange(&mut bob, &second);
         exchange(&mut alice, &token);
         assert_eq!(alice.lines.len(), 1);
+        let root = std::env::temp_dir().join(format!("zv-media-test-{}", std::process::id()));
+        crate::photo::init(root.clone());
+        let mut original = b"\x89PNG\r\n\x1a\n".to_vec();
+        original.resize(crate::photo::MAX, 0x67);
+        let photo = crate::photo::prepare(&original).unwrap();
+        assert!(alice.attach(&other, "Alex", "Подпись", "", &photo));
+        for _ in 0..2 {
+            exchange(&mut alice, &token);
+        }
+        assert!(!alice.wire().to_string().contains(&photo));
+        assert!(alice.wire()["packets"].as_array().unwrap().is_empty());
+        assert!(alice.pending());
+        crate::photo::remove(&photo);
+        exchange(&mut bob, &second);
+        assert_eq!(bob.lines.last().unwrap().text, "Подпись");
+        assert_eq!(
+            crate::photo::read(&bob.lines.last().unwrap().photo).unwrap(),
+            original
+        );
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        let photo_id = alice.lines.last().unwrap().id.clone();
+        assert!(alice.act(&other, &photo_id, true, "delete", ""));
+        for _ in 0..2 {
+            exchange(&mut alice, &token);
+        }
+        exchange(&mut bob, &second);
+        assert!(bob.lines.last().unwrap().deleted && bob.lines.last().unwrap().photo.is_empty());
+        exchange(&mut bob, &second);
+        exchange(&mut alice, &token);
+        crate::photo::remove(&photo);
+        let _ = std::fs::remove_dir(root.join("photos"));
+        let _ = std::fs::remove_dir(root);
         sync(&second, json!({"action":"block","target":account_id}));
         assert!(alice.send(&other, "Alex", "Недоступно"));
         exchange(&mut alice, &token);
@@ -382,6 +475,10 @@ pub struct RoomMember {
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub avatars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub more_avatars: bool,
     #[serde(default)]
     pub rooms: Vec<SavedRoom>,
     #[serde(default, rename = "liveError")]

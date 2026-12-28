@@ -17,6 +17,8 @@ pub struct Line {
     pub peer: String,
     pub name: String,
     pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub photo: String,
     pub mine: bool,
     pub pending: bool,
     pub failed: bool,
@@ -28,6 +30,10 @@ pub struct Line {
     packet: String,
     previous: String,
     queued: u64,
+    // A relay can drop the volatile packet on hibernation. Ask for its
+    // status before re-uploading a large original. This is not an ACK.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
     destination: String,
 }
 impl Line {
@@ -46,6 +52,10 @@ impl Line {
     }
     fn payload(&self) -> Vec<u8> {
         let mut b = self.time.to_be_bytes().to_vec();
+        if !self.photo.is_empty() {
+            b.extend_from_slice(&[0, 3]);
+            b.extend_from_slice(self.photo.as_bytes());
+        }
         // Prefix 0 cannot occur in v1 text. Bind the revision, stable ID and
         // reply reference inside Noise. Never duplicate quoted text.
         if self.revision > 0 || !self.reply.is_empty() {
@@ -69,6 +79,13 @@ impl Line {
             ..Default::default()
         };
         let mut body = plain.get(8..)?;
+        if body.starts_with(&[0, 3]) {
+            l.photo = std::str::from_utf8(body.get(2..88)?).ok()?.into();
+            if !crate::photo::valid(&l.photo) {
+                return None;
+            }
+            body = body.get(88..)?;
+        }
         if body.first() == Some(&0) {
             if body.get(1) != Some(&2) {
                 return None;
@@ -99,6 +116,7 @@ impl Line {
         }
         l.text = std::str::from_utf8(body).ok()?.into();
         if l.deleted {
+            l.photo.clear();
             l.text.clear();
             l.unread = false
         } else if !content(&l.text) {
@@ -205,6 +223,7 @@ impl Chat {
             } else {
                 let l = &mut self.lines[i];
                 l.text.clear();
+                l.photo.clear();
                 l.reply.clear();
                 l.unread = false;
                 l.deleted = true;
@@ -233,18 +252,41 @@ impl Chat {
         if op != "retry" {
             l.previous = l.packet_id().to_owned();
             l.packet = hex(&nonce);
+            l.held = false;
             l.revision = l.revision.saturating_add(1);
             if op == "edit" {
                 l.text = text.to_owned()
             } else {
                 l.deleted = true;
                 l.text.clear();
+                l.photo.clear();
                 l.reply.clear();
             }
         }
         l.pending = true;
         l.failed = false;
         l.queued = now();
+        true
+    }
+    pub fn attach(&mut self, peer: &str, name: &str, text: &str, reply: &str, photo: &str) -> bool {
+        if photo.is_empty() {
+            return self.respond(peer, name, text, reply);
+        }
+        if !crate::photo::valid(photo)
+            || !self.respond(
+                peer,
+                name,
+                if text.trim().is_empty() {
+                    "Изображение"
+                } else {
+                    text
+                },
+                reply,
+            )
+        {
+            return false;
+        }
+        self.lines.last_mut().unwrap().photo = photo.into();
         true
     }
     pub fn respond(&mut self, peer: &str, name: &str, text: &str, reply: &str) -> bool {
@@ -315,7 +357,7 @@ impl Chat {
         Some(buf)
     }
     pub fn wire(&self) -> Value {
-        let mut out = json!({"key":self.public,"acks":self.acks});
+        let mut out = json!({"key":self.public,"acks":self.acks,"images":true});
         let mut peers = vec![];
         for l in self
             .lines
@@ -339,6 +381,9 @@ impl Chat {
             .take(4)
         {
             ids.push(line.packet_id());
+            if line.held {
+                continue;
+            }
             // Send later mutations to the copy that acknowledged the original.
             if let Some(key) = if line.destination.is_empty() {
                 self.keys.get(peer)
@@ -348,6 +393,10 @@ impl Chat {
                 let payload = line.payload();
                 if let Some(body) = self.crypt(peer, line.packet_id(), key, &payload, true) {
                     packets.push(json!({"id":line.packet_id(),"replaces":line.previous,"dest":key,"body":B64.encode(body)}));
+                    if !line.photo.is_empty() && crate::photo::valid(&line.photo) {
+                        packets.last_mut().unwrap()["photo"] = json!(&line.photo[..43]);
+                        break;
+                    }
                 }
             }
         }
@@ -374,6 +423,11 @@ impl Chat {
         }
         for l in self.lines.iter_mut().filter(|l| l.pending) {
             let here = l.peer == to;
+            if here && !l.photo.is_empty() {
+                l.held = x["held"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == l.packet_id()));
+            }
             let done = here
                 && x["delivered"]
                     .as_array()
@@ -423,11 +477,17 @@ impl Chat {
                 .find(|l| !l.mine && l.peer == from && l.id == line.id)
             {
                 if !old.deleted && line.revision > old.revision {
+                    if !line.photo.is_empty() && !crate::photo::accept(&line.photo) {
+                        continue;
+                    }
                     line.unread = old.unread && !line.deleted;
                     *old = line;
                     dirty = true;
                 }
             } else {
+                if !line.photo.is_empty() && !crate::photo::accept(&line.photo) {
+                    continue;
+                }
                 if !self.append(line) {
                     continue;
                 }

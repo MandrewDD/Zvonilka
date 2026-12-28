@@ -43,18 +43,46 @@ public final class AudioProbe extends Instrumentation {
                     java.lang.reflect.Method wire=chats.getDeclaredMethod("outgoing");
                     open.setAccessible(true);change.setAccessible(true);lines.setAccessible(true);wire.setAccessible(true);
                     Object first=open.newInstance(ctx,me,"session");
+                    android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(500,320,android.graphics.Bitmap.Config.ARGB_8888);
+                    image.eraseColor(0xffac8490);
+                    java.io.ByteArrayOutputStream png=new java.io.ByteArrayOutputStream();
+                    image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png);
+                    String handle=Native.packPhoto(png.toByteArray());
+                    if(handle==null||!java.util.Arrays.equals(Native.photoBytes(handle),png.toByteArray()))throw new IllegalStateException("photo bytes");
+                    Class<?> pictures=Class.forName("org.zvonilka.app.Pictures");
+                    java.lang.reflect.Method portrait=pictures.getDeclaredMethod("portrait",android.graphics.Bitmap.class);
+                    portrait.setAccessible(true);
+                    String encoded=(String)portrait.invoke(null,image);
+                    byte[] jpg=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
+                    android.graphics.Bitmap small=android.graphics.BitmapFactory.decodeByteArray(jpg,0,jpg.length);
+                    if(small.getWidth()!=96||small.getHeight()!=96||jpg.length>6144)throw new IllegalStateException("avatar size");
+                    java.lang.reflect.Method avatar=pictures.getDeclaredMethod("avatar",android.widget.TextView.class,JSONObject.class,String.class);
+                    avatar.setAccessible(true);
+                    JSONObject profile=new JSONObject().put("avatars",new JSONObject().put(me,encoded));
+                    java.util.concurrent.atomic.AtomicBoolean rendered=new java.util.concurrent.atomic.AtomicBoolean();
+                    runOnMainSync(()->{
+                        try{
+                            android.widget.TextView view=new android.widget.TextView(activity);
+                            avatar.invoke(null,view,profile,me);
+                            rendered.set(view.getCompoundDrawables()[0]!=null);
+                        }catch(Exception ignored){}
+                    });
+                    if(!rendered.get())throw new IllegalStateException("avatar render");
                     JSONObject cmd=new JSONObject().put("op","send").put("peer","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").put("text","Тест истории").put("name","Test");
-                    change.invoke(first,cmd);
+                    change.invoke(first,cmd.put("photo",handle));
                     android.content.SharedPreferences messages=ctx.getSharedPreferences("messages-"+me,0);
                     if(messages.getAll().toString().contains("Тест истории")||wire.invoke(first).toString().contains("Тест истории"))
                         throw new IllegalStateException("chat privacy");
                     Object reopened=open.newInstance(ctx,me,"new session");
                     if(!lines.invoke(reopened).toString().contains("Тест истории"))throw new IllegalStateException("chat persistence");
                     JSONObject row=((org.json.JSONArray)lines.invoke(reopened)).getJSONObject(0);
+                    if(!row.getString("photo").equals(handle)||wire.invoke(reopened).toString().contains(handle))throw new IllegalStateException("photo persistence");
                     JSONObject modify=new JSONObject().put("peer",row.getString("peer")).put("id",row.getString("id")).put("mine",true);
                     change.invoke(reopened,modify.put("op","edit").put("text","Изменено"));
                     if(!lines.invoke(reopened).toString().contains("Изменено"))throw new IllegalStateException("edit failed");
                     change.invoke(reopened,modify.put("op","cancel"));
+                    if(Native.photoBytes(handle)!=null)throw new IllegalStateException("photo cancellation");
+                    out.putString("photos","PNG original, avatar JPEG, render, local reopen and cancel OK");
                     if(lines.invoke(reopened).toString().contains("Изменено"))throw new IllegalStateException("cancel failed");
                     messages.edit().clear().commit();
                     out.putString("chat","Encrypted queue and reopen OK");

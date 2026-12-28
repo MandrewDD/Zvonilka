@@ -19,6 +19,7 @@ final class Chats {
     Chats(Context ctx,String me,String token)throws Exception{
         if(!me.matches("[0-9a-f]{32}"))throw new IllegalArgumentException();
         owner=me;session=token;
+        Native.photoDir(ctx.getFilesDir().getAbsolutePath());
         alias="org.zvonilka.messages."+me;
         storage=ctx.getSharedPreferences("messages-"+me,0);
         cache=Account.decrypt(storage,alias);
@@ -47,7 +48,16 @@ final class Chats {
         cache=saved;
         wire=result.getJSONObject("wire");
         pending=result.getBoolean("pending");recent=result.getBoolean("recent");
-        if(result.has("lines"))lines=result.getJSONArray("lines");
+        if(result.has("lines")){
+            JSONArray updated=result.getJSONArray("lines");
+            java.util.HashSet<String> kept=new java.util.HashSet<>();
+            for(int i=0;i<updated.length();i++)kept.add(updated.getJSONObject(i).optString("photo"));
+            for(int i=0;i<lines.length();i++){
+                String prior=lines.getJSONObject(i).optString("photo");
+                if(!prior.isEmpty()&&!kept.contains(prior))Native.forgetPhoto(prior);
+            }
+            lines=updated;
+        }
     }
     boolean unread(String id){
         JSONArray list=lines;

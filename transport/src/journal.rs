@@ -472,7 +472,7 @@ impl Journal {
         .unwrap()
     }
 }
-const VERSION: [u8; 3] = if cfg!(windows) { [0, 9, 5] } else { [0, 9, 3] };
+const VERSION: [u8; 3] = [0, 9, 6];
 
 #[cfg(test)]
 mod tests {

@@ -335,7 +335,21 @@ impl App {
                         let (rect, _) = ui
                             .allocate_exact_size(vec2(ui.available_width(), LARGE), Sense::hover());
                         let interactive = !m.me && self.account.signed() && m.id > 0;
-                        if member(ui, rect, m, i, self.shot == 3 && i == 0, interactive) {
+                        let data = &self.account.data;
+                        let profile = if m.me {
+                            Some(&data.me)
+                        } else {
+                            data.people.iter().find(|p| p.slot == m.id).map(|p| &p.id)
+                        };
+                        if member(
+                            ui,
+                            rect,
+                            m,
+                            i,
+                            self.shot == 3 && i == 0,
+                            interactive,
+                            profile.and_then(|id| data.avatars.get(id)),
+                        ) {
                             self.account.menu = self
                                 .account
                                 .data
@@ -590,6 +604,7 @@ fn member(
     i: usize,
     show_slider: bool,
     interactive: bool,
+    portrait: Option<&String>,
 ) -> bool {
     let y = r.center().y;
     let row = r.shrink2(vec2(M, 0.));
@@ -628,7 +643,7 @@ fn member(
         );
         x += COMPACT;
     }
-    avatar(ui, i, x, y, 2.4);
+    crate::pictures::avatar(ui, portrait, i, x, y, 24.);
     let speaking = !m.muted && m.level > 0.015;
     let name_area = rect(x + COMPACT, y - 20., who.right() - x - COMPACT, 20.);
     let name = limited(

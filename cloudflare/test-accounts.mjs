@@ -122,6 +122,18 @@ try{
   assert.equal((await sync(a,add)).contacts.length,1);
   assert.equal((await sync(b)).contacts.length,0);
   assert.equal((await sync(b2,{name:"Other"})).name,"Alex");
+  const sample=edge=>Buffer.from([255,216,255,192,0,11,8,0,edge,0,edge,1,1,17,0,255,217]).toString("base64");
+  const avatar=sample(96);
+  await sync(b,{action:"avatar",avatar:sample(97)},400);
+  await sync(b,{action:"avatar",avatar:"not-an-image"},400);
+  await sync(b,{action:"avatar",avatar,directory:true,live:null});
+  const portraits=(await sync(a,{avatar_tags:{}})).avatars;
+  assert.equal(portraits[b.account_id][1],avatar);
+  assert.equal((await sync(a,{avatar_tags:{[b.account_id]:portraits[b.account_id][0]}})).avatars[b.account_id][1],null);
+  assert.equal((await sync(b2,{avatar_tags:{}})).avatars[b.account_id][1],avatar);
+  await sync(b,{action:"avatar",avatar:""});
+  assert.deepEqual((await sync(a,{avatar_tags:{}})).avatars,{});
+  console.log("OK: profile images, multi-device sync, cache tags, removal");
   await sync(a,{pairs:[]});
   await sync(a,add,409);
   const inv={action:"invite",target:b.account_id,link:"zvonilka://join/zv5_"+"k".repeat(64),room:(await import("node:crypto")).createHash("sha256").update("zvonilka://join/zv5_"+"k".repeat(64)).digest("base64url")};
